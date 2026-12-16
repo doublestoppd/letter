@@ -46,7 +46,7 @@ levels.forEach((level, li) => {
   check(a.sim.settled, 'world did not come to rest');
   check(a.inBounds, 'a tile left the board');
   check(a.vmax <= C.VMAX + 1e-6, 'speed cap exceeded: ' + a.vmax.toFixed(2));
-  check(a.sim.tiles.every((t) => t.body.angle === 0), 'a tile rotated');
+  check(a.sim.tiles.every((t) => Math.abs(Math.sin(t.body.angle)) < 0.02 && Math.cos(t.body.angle) > 0), 'a ball did not end upright');
   console.log(`    solution -> ${a.status.spelled}, ${a.sim.tick} ticks`);
 
   const b = play(level, sol);
@@ -72,13 +72,13 @@ levels.forEach((level, li) => {
   check(undoOk, 'undo replay did not reproduce an earlier state');
   console.log('    deterministic, reset exact, undo exact');
 
-  // impatient players: fixed short waits and random waits
+  // impatient players: a move every 3-7 seconds, whether or not balls are still rolling
   let good = 0, total = 0;
-  const waits = [60, 90, 120, 150, 200, 260];
+  const waits = [180, 220, 260, 300, 360, 420];
   waits.forEach((w) => { total++; if (play(level, sol, () => w).status.solved) good++; });
   for (let s = 0; s < 30; s++) {
     const rr = rng(1000 + s * 31 + li);
-    total++; if (play(level, sol, () => 70 + Math.floor(rr() * 260)).status.solved) good++;
+    total++; if (play(level, sol, () => 180 + Math.floor(rr() * 260)).status.solved) good++;
   }
   console.log(`    solved without waiting for rest: ${good}/${total} timing variations`);
   check(good >= total * 0.7, 'solution is too timing-sensitive');

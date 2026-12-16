@@ -47,6 +47,7 @@
     walls.push(R(160, topX, 12, 330 - topX), R(228, topX, 12, 290 - topX));
     walls.push(R(300, topY, 12, 290 - topY), R(368, topY, 12, 330 - topY));
     walls.push(S(160, 330, 242, 370), S(298, 370, 380, 330));           // funnel
+    walls.push(R(204, 362, 10, 40), R(326, 362, 10, 40));               // stops: a ball cannot leave over the raised end
 
     rotors.push({ id: 'r1', pivot: [270, 450], len: 120, angles: [-20, 20], state: o.rotor || 0 });
     walls.push(R(222, 490, 96, 12));
@@ -79,7 +80,7 @@
       walls.push(S(318, yR(318), sR.x0, yR(sR.x0)));
     } else {
       // chamber in the middle of the ramp, directly above slot 5
-      const sl = t.slots[4], p0 = sl.x0, p1 = sl.x1 + 2, h0 = p0 - 1, fy = Math.round(yR(p1) + 62);
+      const sl = t.slots[4], p0 = sl.cx - 28, p1 = sl.cx + 28, h0 = p0 - 1, fy = Math.round(yR(p1) + 62);
       walls.push(S(318, yR(318), h0, yR(h0)), S(p1, yR(p1), sR.x0, yR(sR.x0)));
       rotors.push({ id: 'fr', pivot: [p1 - 2, yR(p1) + 5], len: (p1 - h0) / COS, off: 0, angles: [200, 270], state: Rt.open ? 1 : 0 });
       const bottom = Rt.exit === 'direct' ? 742 : fy + 10;
@@ -103,7 +104,7 @@
     levels.push({
       word: 'CAT',
       title: 'Pull the pin',
-      tip: 'Tap an amber pin to pull it. A tile entering the tray from the right keeps sliding until it drops into the farthest empty slot.',
+      tip: 'Tap an amber pin to pull it. A ball entering the tray from the right keeps rolling until it drops into the farthest empty cup.',
       walls: [
         R(sL.x0 - 12, 280, 12, 390), R(sL.x1, 280, 10, 462),             // left drop shaft
         S(250, 470, sR.x0, 527), S(sR.x1, 517, 528, 470),                // shared funnel
@@ -124,7 +125,7 @@
   // 2 — FISH: shared funnel + rotating ramp ------------------------------------
   levels.push(machine({
     word: 'FISH', title: 'Tipping point',
-    tip: 'Both stacks share one funnel. Tap the amber ramp to tip it: left-side arrivals fill slots from the left, right-side arrivals from the right.',
+    tip: 'Both stacks share one funnel. Tap the amber ramp to tip it: balls arriving on the left fill cups from the left, those on the right from the right.',
     X: 'SF', Y: 'HI', rotor: 0,
     solution: ['r1', 'yH', 'xS', 'yI', 'r1', 'xF'],
   }));
@@ -148,7 +149,7 @@
   // 5 — PLANET: everything at once ---------------------------------------------
   levels.push(machine({
     word: 'PLANET', title: 'Clockwork',
-    tip: 'Two chambers: the left one rejoins the left shaft, the right one drops straight into slot 5. Nothing here can be released in spelling order.',
+    tip: 'Two chambers: the left one rejoins the left shaft, the right one drops straight into cup 5. Nothing here can be released in spelling order.',
     X: 'ALT', Y: 'EPN', rotor: 0, left: { floor: 'pin', open: true }, right: { floor: 'gate', exit: 'direct', open: true },
     solution: ['xA', 'fl', 'r1', 'yE', 'gr', 'r1', 'yP', 'xL', 'pl', 'r1', 'fr', 'xT', 'yN'],
   }));

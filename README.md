@@ -1,9 +1,9 @@
 # Letterworks
 
 A physics-based mechanical word puzzle. Each level gives you a scrambled word
-whose letters are rigid tiles sitting in a small machine. You never touch a
-tile: you pull pins, tip ramps, swing flaps and slide gates, and gravity does
-the rest. The word has to end up spelled in the tray at the bottom.
+whose letters are printed on balls sitting in a small machine. You never touch a
+ball: you pull pins, tip ramps, swing flaps and slide gates, and gravity does
+the rest. The word has to end up spelled in the cups at the bottom.
 
 **Play it:** open [`letterworks.html`](letterworks.html) in any browser. It is
 a single self-contained file (no server, no network).
@@ -12,17 +12,18 @@ a single self-contained file (no server, no network).
 
 - **Pins** (amber rod with a ring) are pulled once and are gone.
 - **Rotors** (amber bar on a hub) tip between two positions. The centre one
-  sends tiles left or right; the flaps on the ramps either bridge a holding
-  chamber or stand up and divert the next tile into it.
+  sends balls left or right; the flaps on the ramps either bridge a holding
+  chamber or stand up and divert the next ball into it.
 - **Gates** (amber bar with grip notches on a dotted track) slide open and
   closed as often as you like.
-- **The tray** captures whatever falls into it. A tile arriving from the left
-  slides across filled slots and drops into the first empty one; from the
-  right it fills from the right. So the order of arrival, and the side, decide
-  where a letter lands, and a wrong letter stays where it fell.
+- **The tray** is a row of cups that capture whatever falls into them. A ball
+  arriving from the left rolls across filled cups and drops into the first
+  empty one; from the right it fills from the right. So the order of arrival,
+  and the side, decide where a letter lands, and a wrong letter stays where it
+  fell.
 
-Stacked tiles can only leave bottom-first, both stacks share one funnel, and
-chambers hold one tile, so the order you release things in is rarely the
+Stacked balls can only leave bottom-first, both stacks share one funnel, and
+chambers hold one ball, so the order you release things in is rarely the
 spelling order. A bad move can make a level unsolvable: use Undo or Reset.
 
 Controls: tap or click amber parts. `Z` undo, `R` reset, `H` hint,
@@ -58,12 +59,18 @@ npm run build    # regenerate letterworks.html after editing src/
 
 ### Design notes
 
-- **Real physics.** Tiles are Matter.js rigid bodies moved only by gravity and
-  contact. Nothing is tweened or snapped into a slot. Tiles are
-  rotation-locked (they slide, fall, stack and get pushed, but do not tumble)
-  so letters stay upright and readable and the machines behave repeatably.
+- **Real physics.** The letters are Matter.js rigid discs moved only by
+  gravity, contact and friction: they roll down ramps, spin, stack and get
+  pushed, and the letter turns with the ball. Nothing is tweened or snapped
+  into a cup.
+- **Cups.** Each cup has two angled shoulders, so a ball seats dead centre.
+  The balls are bottom-weighted (the brass dot): once cradled, a damped
+  restoring torque swings the letter upright before the ball comes to rest.
+  A lid then latches over the cup, which is what lets later balls roll across
+  a filled cup to the next empty one. The tray itself is frictionless so balls
+  coast across it at constant speed.
 - **Deterministic.** The world advances in fixed 1/60 s ticks (two physics
-  substeps each) and stops ticking when everything is at rest. Tile speed is
+  substeps each) and stops ticking when everything is at rest. Ball speed is
   capped below the thickness of the thinnest part, so nothing tunnels.
 - **Undo and reset.** Every sim is built from level data, and player actions
   are logged as `(tick, component)`. Reset rebuilds the level; undo rebuilds

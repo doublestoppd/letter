@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#17191c">
 <title>Letterworks</title>
-<meta name="claude:search" content="Letterworks is a physics-based mechanical word puzzle game with five levels. The player pulls pins, tips rotating ramps, swings flaps and slides gates so that falling letter tiles land in the tray in the right order to spell a word. Dark charcoal board, ivory letter tiles, amber controls, portrait layout for phones. Also describable as a word scramble crossed with a pull-the-pin or contraption puzzle.">
+<meta name="claude:search" content="Letterworks is a physics-based mechanical word puzzle game with five levels. The player pulls pins, tips rotating ramps, swings flaps and slides gates so that rolling letter balls drop into a row of cups in the right order to spell a word. Dark charcoal board, ivory letter balls, amber controls, portrait layout for phones. Also describable as a word scramble crossed with a pull-the-pin or contraption puzzle.">
 <style>
 :root {
   --bg: #17191c; --panel: #22252a; --line: #343941; --ink: #e9e4d8; --dim: #8d939c;
@@ -115,9 +115,11 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   const C = {
     W: 540, H: 900,
     TILE: 44,
-    SLOT_W: 54, DIV: 8, PITCH: 62, SLOT_D: 44,
+    SLOT_W: 48, DIV: 14, PITCH: 62, SLOT_D: 52,
+    LID: 5, SEAT: 28,   // cup lid thickness; depth of a seated ball's centre below the rim
+    BALL_FRICTION: 0.5,
     ROW_TOP: 800,
-    LEDGE: 64, LEDGE_DROP: 6,
+    LEDGE: 64, LEDGE_DROP: 12,
     SUB: 2,            // physics substeps per 1/60 s tick
     VMAX: 11,          // tile speed cap (px per tick) – keeps tiles from tunnelling
     SETTLE_TICKS: 24,
@@ -150,14 +152,20 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     const slots = [];
     for (let i = 0; i < n; i++) {
       const x0 = left + C.DIV + i * C.PITCH;
-      slots.push({ x0, x1: x0 + C.SLOT_W, cx: x0 + C.SLOT_W / 2, y0: top, y1: bot });
+      slots.push({ x0, x1: x0 + C.SLOT_W, cx: x0 + C.SLOT_W / 2, cy: top + C.SEAT, y0: top, y1: bot });
     }
     const lx0 = left - C.LEDGE, rx1 = right + C.LEDGE;
     const walls = [];
     for (let i = 0; i <= n; i++) walls.push(R(left + i * C.PITCH, top, C.DIV, C.SLOT_D));
+    // each cup has two 45-degree shoulders so a ball always seats dead centre
+    const r = C.TILE / 2, d = (r + 6) * Math.SQRT1_2;
+    slots.forEach((s) => {
+      walls.push({ x: s.cx - d, y: s.cy + d, w: 12, h: 26, a: -Math.PI / 4, hidden: true });
+      walls.push({ x: s.cx + d, y: s.cy + d, w: 12, h: 26, a: Math.PI / 4, hidden: true });
+    });
     walls.push(R(lx0 - 12, bot, rowW + 2 * (C.LEDGE + 12), 18));          // floor
-    walls.push(S(lx0, top - C.LEDGE_DROP, left, top, 14));                // left ledge
-    walls.push(S(right, top, rx1, top - C.LEDGE_DROP, 14));               // right ledge
+    walls.push(S(lx0, top - C.LEDGE_DROP, left, top, 24));                // left ledge
+    walls.push(S(right, top, rx1, top - C.LEDGE_DROP, 24));               // right ledge
     walls.push(R(lx0, top + 6, C.LEDGE, C.SLOT_D - 6));                   // ledge fill
     walls.push(R(right, top + 6, C.LEDGE, C.SLOT_D - 6));
     walls.push(R(lx0 - 12, top - 130, 12, 130 + C.SLOT_D));               // end walls
@@ -185,16 +193,18 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     Common._nextId = 0;
     Common._seed = 0;
     this.engine = Engine.create({ enableSleeping: false, positionIterations: 10, velocityIterations: 8 });
-    this.engine.gravity.y = 1;
+    this.engine.gravity.y = 1.4;
     const world = this.world = this.engine.world;
-    const stat = { isStatic: true, friction: 0, frictionStatic: 0, restitution: 0 };
+    const stat = { isStatic: true, friction: 1, frictionStatic: 0.5, restitution: 0 };
 
     this.tray = tray(level.word.length);
     this.walls = [];
     const addWall = (w, kind) => {
+      // the tray is polished: balls coast across it without losing speed
       const b = Bodies.rectangle(w.x, w.y, w.w, w.h, Object.assign({ angle: w.a || 0 }, stat));
+      if (kind === 'tray') b.friction = 0;      // (Matter resets static friction on creation)
       Composite.add(world, b);
-      this.walls.push({ x: w.x, y: w.y, w: w.w, h: w.h, a: w.a || 0, kind });
+      this.walls.push({ x: w.x, y: w.y, w: w.w, h: w.h, a: w.a || 0, kind: w.hidden ? 'frame' : kind });
     };
     this.tray.walls.forEach((w) => addWall(w, 'tray'));
     // invisible frame so nothing can ever leave the board
@@ -240,18 +250,16 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     });
 
     this.tiles = (level.tiles || []).map((t, i) => {
-      const body = Bodies.rectangle(t.x, t.y, C.TILE, C.TILE, {
-        chamfer: { radius: 5 }, friction: 0, frictionStatic: 0, frictionAir: 0,
+      // letter balls: 48-sided discs that roll, spin and stack for real
+      const body = Bodies.polygon(t.x, t.y, 48, C.TILE / 2, {
+        friction: C.BALL_FRICTION, frictionStatic: 0.5, frictionAir: 0,
         restitution: 0, density: 0.002, slop: 0.04,
       });
-      // Tiles are rotation-locked rigid bodies: they slide, fall, stack and
-      // collide, but never tumble, so letters always stay upright and readable.
-      Body.setInertia(body, Infinity);
       Composite.add(world, body);
       return { ch: t.ch, index: i, body };
     });
 
-    this.slots = this.tray.slots.map((s) => Object.assign({ tile: null }, s));
+    this.slots = this.tray.slots.map((s) => Object.assign({ tile: null, lid: null, lidTick: -1 }, s));
     this._capture();
   }
 
@@ -338,6 +346,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
       Engine.update(this.engine, 1000 / 60 / C.SUB);
       for (const t of this.tiles) {
         if (Body.getSpeed(t.body) > C.VMAX) Body.setSpeed(t.body, C.VMAX);
+        if (t.seated) this._right(t);
       }
     }
     this.tick++;
@@ -345,13 +354,43 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     if (calm) {
       for (const t of this.tiles) {
         if (Body.getSpeed(t.body) > 0.06 || Math.abs(Body.getAngularVelocity(t.body)) > 0.003) { calm = false; break; }
+        if (t.seated && Math.abs(wrap(t.body.angle)) > 0.012) { calm = false; break; }
       }
     }
     this.calm = calm ? this.calm + 1 : 0;
     this._capture();
+    this._seat();
     if (this.calm >= C.SETTLE_TICKS) this.settled = true;
     else if (this.tick - this.lastActTick > C.IDLE_LIMIT) this.frozen = true;
     return true;
+  };
+
+  function wrap(a) { a = (a + Math.PI) % (2 * Math.PI); if (a < 0) a += 2 * Math.PI; return a - Math.PI; }
+
+  /**
+   * The balls are bottom-weighted. Once one is cradled in a cup that weight
+   * swings it upright like a roly-poly toy: a damped restoring torque.
+   */
+  Sim.prototype._right = function (t) {
+    const b = t.body, a = wrap(b.angle);
+    Body.setAngularVelocity(b, Body.getAngularVelocity(b) * 0.9 - a * 0.012);
+  };
+
+  /** A ball that has dropped into a cup is latched in by the cup's lid. */
+  Sim.prototype._seat = function () {
+    for (const s of this.slots) {
+      const t = s.tile;
+      if (s.lid || !t) continue;
+      const p = t.body.position;
+      if (p.y < s.cy - 2.5 || Math.abs(p.x - s.cx) > 3) continue;
+      t.seated = true;
+      t.body.friction = 0;                      // spins freely in the cup
+      s.lid = Bodies.rectangle(s.cx, s.y0 + C.LID / 2, C.SLOT_W + 4, C.LID, { isStatic: true, restitution: 0 });
+      s.lid.friction = 0;
+      s.lidTick = this.tick;
+      Composite.add(this.world, s.lid);
+      this.calm = 0;
+    }
   };
 
   Sim.prototype._capture = function () {
@@ -391,6 +430,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   Sim.prototype.fingerprint = function () {
     return this.tick + '|' + this.tiles.map((t) =>
       [t.body.position.x, t.body.position.y, t.body.angle].join(',')).join(';') +
+      '|' + this.slots.map((s) => s.lidTick).join(',') +
       '|' + this.comps.map((c) => c.type === 'pin' ? +c.removed : c.p).join(',');
   };
 
@@ -463,6 +503,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     walls.push(R(160, topX, 12, 330 - topX), R(228, topX, 12, 290 - topX));
     walls.push(R(300, topY, 12, 290 - topY), R(368, topY, 12, 330 - topY));
     walls.push(S(160, 330, 242, 370), S(298, 370, 380, 330));           // funnel
+    walls.push(R(204, 362, 10, 40), R(326, 362, 10, 40));               // stops: a ball cannot leave over the raised end
 
     rotors.push({ id: 'r1', pivot: [270, 450], len: 120, angles: [-20, 20], state: o.rotor || 0 });
     walls.push(R(222, 490, 96, 12));
@@ -495,7 +536,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
       walls.push(S(318, yR(318), sR.x0, yR(sR.x0)));
     } else {
       // chamber in the middle of the ramp, directly above slot 5
-      const sl = t.slots[4], p0 = sl.x0, p1 = sl.x1 + 2, h0 = p0 - 1, fy = Math.round(yR(p1) + 62);
+      const sl = t.slots[4], p0 = sl.cx - 28, p1 = sl.cx + 28, h0 = p0 - 1, fy = Math.round(yR(p1) + 62);
       walls.push(S(318, yR(318), h0, yR(h0)), S(p1, yR(p1), sR.x0, yR(sR.x0)));
       rotors.push({ id: 'fr', pivot: [p1 - 2, yR(p1) + 5], len: (p1 - h0) / COS, off: 0, angles: [200, 270], state: Rt.open ? 1 : 0 });
       const bottom = Rt.exit === 'direct' ? 742 : fy + 10;
@@ -519,7 +560,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     levels.push({
       word: 'CAT',
       title: 'Pull the pin',
-      tip: 'Tap an amber pin to pull it. A tile entering the tray from the right keeps sliding until it drops into the farthest empty slot.',
+      tip: 'Tap an amber pin to pull it. A ball entering the tray from the right keeps rolling until it drops into the farthest empty cup.',
       walls: [
         R(sL.x0 - 12, 280, 12, 390), R(sL.x1, 280, 10, 462),             // left drop shaft
         S(250, 470, sR.x0, 527), S(sR.x1, 517, 528, 470),                // shared funnel
@@ -540,7 +581,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   // 2 — FISH: shared funnel + rotating ramp ------------------------------------
   levels.push(machine({
     word: 'FISH', title: 'Tipping point',
-    tip: 'Both stacks share one funnel. Tap the amber ramp to tip it: left-side arrivals fill slots from the left, right-side arrivals from the right.',
+    tip: 'Both stacks share one funnel. Tap the amber ramp to tip it: balls arriving on the left fill cups from the left, those on the right from the right.',
     X: 'SF', Y: 'HI', rotor: 0,
     solution: ['r1', 'yH', 'xS', 'yI', 'r1', 'xF'],
   }));
@@ -564,7 +605,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   // 5 — PLANET: everything at once ---------------------------------------------
   levels.push(machine({
     word: 'PLANET', title: 'Clockwork',
-    tip: 'Two chambers: the left one rejoins the left shaft, the right one drops straight into slot 5. Nothing here can be released in spelling order.',
+    tip: 'Two chambers: the left one rejoins the left shaft, the right one drops straight into cup 5. Nothing here can be released in spelling order.',
     X: 'ALT', Y: 'EPN', rotor: 0, left: { floor: 'pin', open: true }, right: { floor: 'gate', exit: 'direct', open: true },
     solution: ['xA', 'fl', 'r1', 'yE', 'gr', 'r1', 'yP', 'xL', 'pl', 'r1', 'fr', 'xT', 'yN'],
   }));
@@ -824,9 +865,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     const walls = sim.walls.filter((w) => w.kind !== 'frame');
     ctx.fillStyle = 'rgba(0,0,0,.33)';
     walls.forEach((w) => withBox({ x: w.x + 2, y: w.y + 4, a: w.a }, () => { boxPath(w, 0, 2.5); ctx.fill(); }));
-    const g = ctx.createLinearGradient(0, 0, C.W, C.H);
-    g.addColorStop(0, COL.wallA); g.addColorStop(1, COL.wallB);
-    ctx.fillStyle = g;
+    ctx.fillStyle = wallFill();
     // the fill is defined in board space so overlapping blocks merge seamlessly
     walls.forEach((w) => {
       const c = Math.cos(w.a), s = Math.sin(w.a), hw = w.w / 2, hh = w.h / 2;
@@ -839,12 +878,33 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     });
   }
 
+  function wallFill() {
+    const g = ctx.createLinearGradient(0, 0, C.W, C.H);
+    g.addColorStop(0, COL.wallA); g.addColorStop(1, COL.wallB);
+    return g;
+  }
+
+  // U-shaped cup that hugs a seated ball
+  function cupPath(s, inset) {
+    const r = C.SLOT_W / 2 - inset;
+    ctx.beginPath();
+    ctx.moveTo(s.cx - r, s.y0 + inset);
+    ctx.lineTo(s.cx - r, s.cy);
+    ctx.arc(s.cx, s.cy, r, Math.PI, 0, true);
+    ctx.lineTo(s.cx + r, s.y0 + inset);
+  }
+
   function drawTray(sim, now) {
-    const st = sim.status(), level = sim.level;
+    const level = sim.level;
     const reveal = G.hintStage > 0 || G.over;
     sim.slots.forEach((s, i) => {
-      ctx.fillStyle = COL.slot;
-      ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+      // solid block, then the cup carved out of it
+      ctx.fillStyle = wallFill();
+      ctx.fillRect(s.x0 - 1, s.y0, s.x1 - s.x0 + 2, s.y1 - s.y0 + 1);
+      cupPath(s, 0); ctx.closePath(); ctx.fillStyle = COL.slot; ctx.fill();
+      const sh = ctx.createLinearGradient(0, s.y0, 0, s.y0 + 16);
+      sh.addColorStop(0, 'rgba(0,0,0,.55)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = sh; ctx.fill();
       let line = COL.slotLine, lw = 1.5, dash = [5, 4];
       if (s.tile && reveal) { line = s.tile.ch === level.word[i] ? COL.green : COL.red; dash = []; lw = 2; }
       if (G.over === 'win') {
@@ -852,15 +912,27 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
         ctx.shadowColor = COL.green; ctx.shadowBlur = 16 * k;
       }
       ctx.strokeStyle = line; ctx.lineWidth = lw; ctx.setLineDash(dash);
-      rr(s.x0 + 2.5, s.y0 + 2.5, s.x1 - s.x0 - 5, s.y1 - s.y0 - 5, 4); ctx.stroke();
+      cupPath(s, 1); ctx.stroke();
       ctx.setLineDash([]); ctx.shadowBlur = 0;
       if (!s.tile && G.hintStage > 0) {
         ctx.fillStyle = 'rgba(244,236,217,.22)'; ctx.font = '800 24px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(level.word[i], s.cx, (s.y0 + s.y1) / 2 + 1);
+        ctx.fillText(level.word[i], s.cx, s.cy + 1);
       }
     });
-    return st;
+  }
+
+  // lids snap shut over a seated ball so later balls can roll across
+  function drawLids(sim) {
+    sim.slots.forEach((s) => {
+      if (!s.lid) return;
+      const k = Math.min(1, (sim.tick - s.lidTick) / 10), w = (C.SLOT_W / 2 + 2) * k;
+      const g = ctx.createLinearGradient(0, s.y0, 0, s.y0 + C.LID);
+      g.addColorStop(0, '#aab2bd'); g.addColorStop(1, '#6f7782');
+      ctx.fillStyle = g;
+      rr(s.x0 - 2, s.y0, w, C.LID, 1.5); ctx.fill();
+      rr(s.x1 + 2 - w, s.y0, w, C.LID, 1.5); ctx.fill();
+    });
   }
 
   function drawTrayMarks(sim) {
@@ -971,23 +1043,27 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   }
 
   function drawTile(t, now) {
-    const b = t.body, s = C.TILE;
+    const b = t.body, r = C.TILE / 2;
     ctx.save();
-    ctx.translate(b.position.x, b.position.y); ctx.rotate(b.angle);
-    ctx.fillStyle = 'rgba(0,0,0,.38)'; rr(-s / 2 + 1.5, -s / 2 + 4, s, s, 7); ctx.fill();
-    const g = ctx.createLinearGradient(0, -s / 2, 0, s / 2);
-    g.addColorStop(0, COL.ivoryA); g.addColorStop(1, COL.ivoryB);
-    ctx.fillStyle = g; rr(-s / 2, -s / 2, s, s, 6.5); ctx.fill();
-    ctx.strokeStyle = COL.ivoryEdge; ctx.lineWidth = 1; rr(-s / 2 + 0.5, -s / 2 + 0.5, s - 1, s - 1, 6); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(-s / 2 + 7, -s / 2 + 2); ctx.lineTo(s / 2 - 7, -s / 2 + 2); ctx.stroke();
-    ctx.fillStyle = COL.glyph; ctx.font = '800 27px ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.translate(b.position.x, b.position.y);
+    ctx.fillStyle = 'rgba(0,0,0,.36)'; ctx.beginPath(); ctx.arc(1.5, 3.5, r, 0, Math.PI * 2); ctx.fill();
+    // lighting stays fixed while the ball turns underneath it
+    const g = ctx.createRadialGradient(-7, -9, 2, 0, 0, r);
+    g.addColorStop(0, '#fffdf6'); g.addColorStop(0.55, COL.ivoryA); g.addColorStop(1, COL.ivoryB);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.ivoryEdge; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, r - 0.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.rotate(b.angle);
+    // the letter, an engraved ring and the brass weight all spin with the ball
+    ctx.strokeStyle = 'rgba(120,108,82,.28)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(0, 0, r - 4.5, Math.PI * 0.62, Math.PI * 2.38); ctx.stroke();
+    ctx.fillStyle = COL.amberLo; ctx.beginPath(); ctx.arc(0, r - 4.5, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = COL.glyph; ctx.font = '800 25px ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(t.ch, 0, 2);
+    ctx.fillText(t.ch, 0, 0.5);
     if (G.over === 'win' && t.slot >= 0) {
       const k = Math.max(0, Math.min(1, (now - G.winAt - t.slot * 90) / 260));
       ctx.strokeStyle = 'rgba(126,212,146,' + k * 0.9 + ')'; ctx.lineWidth = 2.5;
-      rr(-s / 2 + 1, -s / 2 + 1, s - 2, s - 2, 6); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, r - 1, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.restore();
   }
@@ -1023,11 +1099,12 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     ctx.setTransform(G.scale, 0, 0, G.scale, 0, 0);
     drawBackground();
     drawZones(sim.level);
-    drawTray(sim, now);
     drawWalls(sim);
+    drawTray(sim, now);
     drawTrayMarks(sim);
     for (const c of sim.comps) if (c.type === 'gate') drawGate(c, now);
     for (const t of sim.tiles) drawTile(t, now);
+    drawLids(sim);
     for (const c of sim.comps) {
       if (c.type === 'pin') drawPin(sim, c, now);
       else if (c.type === 'rotor') drawRotor(c, now);

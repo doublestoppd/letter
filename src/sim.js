@@ -19,9 +19,11 @@
   const C = {
     W: 540, H: 900,
     TILE: 44,
-    SLOT_W: 54, DIV: 8, PITCH: 62, SLOT_D: 44,
+    SLOT_W: 48, DIV: 14, PITCH: 62, SLOT_D: 52,
+    LID: 5, SEAT: 28,   // cup lid thickness; depth of a seated ball's centre below the rim
+    BALL_FRICTION: 0.5,
     ROW_TOP: 800,
-    LEDGE: 64, LEDGE_DROP: 6,
+    LEDGE: 64, LEDGE_DROP: 12,
     SUB: 2,            // physics substeps per 1/60 s tick
     VMAX: 11,          // tile speed cap (px per tick) – keeps tiles from tunnelling
     SETTLE_TICKS: 24,
@@ -54,14 +56,20 @@
     const slots = [];
     for (let i = 0; i < n; i++) {
       const x0 = left + C.DIV + i * C.PITCH;
-      slots.push({ x0, x1: x0 + C.SLOT_W, cx: x0 + C.SLOT_W / 2, y0: top, y1: bot });
+      slots.push({ x0, x1: x0 + C.SLOT_W, cx: x0 + C.SLOT_W / 2, cy: top + C.SEAT, y0: top, y1: bot });
     }
     const lx0 = left - C.LEDGE, rx1 = right + C.LEDGE;
     const walls = [];
     for (let i = 0; i <= n; i++) walls.push(R(left + i * C.PITCH, top, C.DIV, C.SLOT_D));
+    // each cup has two 45-degree shoulders so a ball always seats dead centre
+    const r = C.TILE / 2, d = (r + 6) * Math.SQRT1_2;
+    slots.forEach((s) => {
+      walls.push({ x: s.cx - d, y: s.cy + d, w: 12, h: 26, a: -Math.PI / 4, hidden: true });
+      walls.push({ x: s.cx + d, y: s.cy + d, w: 12, h: 26, a: Math.PI / 4, hidden: true });
+    });
     walls.push(R(lx0 - 12, bot, rowW + 2 * (C.LEDGE + 12), 18));          // floor
-    walls.push(S(lx0, top - C.LEDGE_DROP, left, top, 14));                // left ledge
-    walls.push(S(right, top, rx1, top - C.LEDGE_DROP, 14));               // right ledge
+    walls.push(S(lx0, top - C.LEDGE_DROP, left, top, 24));                // left ledge
+    walls.push(S(right, top, rx1, top - C.LEDGE_DROP, 24));               // right ledge
     walls.push(R(lx0, top + 6, C.LEDGE, C.SLOT_D - 6));                   // ledge fill
     walls.push(R(right, top + 6, C.LEDGE, C.SLOT_D - 6));
     walls.push(R(lx0 - 12, top - 130, 12, 130 + C.SLOT_D));               // end walls
@@ -89,16 +97,18 @@
     Common._nextId = 0;
     Common._seed = 0;
     this.engine = Engine.create({ enableSleeping: false, positionIterations: 10, velocityIterations: 8 });
-    this.engine.gravity.y = 1;
+    this.engine.gravity.y = 1.4;
     const world = this.world = this.engine.world;
-    const stat = { isStatic: true, friction: 0, frictionStatic: 0, restitution: 0 };
+    const stat = { isStatic: true, friction: 1, frictionStatic: 0.5, restitution: 0 };
 
     this.tray = tray(level.word.length);
     this.walls = [];
     const addWall = (w, kind) => {
+      // the tray is polished: balls coast across it without losing speed
       const b = Bodies.rectangle(w.x, w.y, w.w, w.h, Object.assign({ angle: w.a || 0 }, stat));
+      if (kind === 'tray') b.friction = 0;      // (Matter resets static friction on creation)
       Composite.add(world, b);
-      this.walls.push({ x: w.x, y: w.y, w: w.w, h: w.h, a: w.a || 0, kind });
+      this.walls.push({ x: w.x, y: w.y, w: w.w, h: w.h, a: w.a || 0, kind: w.hidden ? 'frame' : kind });
     };
     this.tray.walls.forEach((w) => addWall(w, 'tray'));
     // invisible frame so nothing can ever leave the board
@@ -144,18 +154,16 @@
     });
 
     this.tiles = (level.tiles || []).map((t, i) => {
-      const body = Bodies.rectangle(t.x, t.y, C.TILE, C.TILE, {
-        chamfer: { radius: 5 }, friction: 0, frictionStatic: 0, frictionAir: 0,
+      // letter balls: 48-sided discs that roll, spin and stack for real
+      const body = Bodies.polygon(t.x, t.y, 48, C.TILE / 2, {
+        friction: C.BALL_FRICTION, frictionStatic: 0.5, frictionAir: 0,
         restitution: 0, density: 0.002, slop: 0.04,
       });
-      // Tiles are rotation-locked rigid bodies: they slide, fall, stack and
-      // collide, but never tumble, so letters always stay upright and readable.
-      Body.setInertia(body, Infinity);
       Composite.add(world, body);
       return { ch: t.ch, index: i, body };
     });
 
-    this.slots = this.tray.slots.map((s) => Object.assign({ tile: null }, s));
+    this.slots = this.tray.slots.map((s) => Object.assign({ tile: null, lid: null, lidTick: -1 }, s));
     this._capture();
   }
 
@@ -242,6 +250,7 @@
       Engine.update(this.engine, 1000 / 60 / C.SUB);
       for (const t of this.tiles) {
         if (Body.getSpeed(t.body) > C.VMAX) Body.setSpeed(t.body, C.VMAX);
+        if (t.seated) this._right(t);
       }
     }
     this.tick++;
@@ -249,13 +258,43 @@
     if (calm) {
       for (const t of this.tiles) {
         if (Body.getSpeed(t.body) > 0.06 || Math.abs(Body.getAngularVelocity(t.body)) > 0.003) { calm = false; break; }
+        if (t.seated && Math.abs(wrap(t.body.angle)) > 0.012) { calm = false; break; }
       }
     }
     this.calm = calm ? this.calm + 1 : 0;
     this._capture();
+    this._seat();
     if (this.calm >= C.SETTLE_TICKS) this.settled = true;
     else if (this.tick - this.lastActTick > C.IDLE_LIMIT) this.frozen = true;
     return true;
+  };
+
+  function wrap(a) { a = (a + Math.PI) % (2 * Math.PI); if (a < 0) a += 2 * Math.PI; return a - Math.PI; }
+
+  /**
+   * The balls are bottom-weighted. Once one is cradled in a cup that weight
+   * swings it upright like a roly-poly toy: a damped restoring torque.
+   */
+  Sim.prototype._right = function (t) {
+    const b = t.body, a = wrap(b.angle);
+    Body.setAngularVelocity(b, Body.getAngularVelocity(b) * 0.9 - a * 0.012);
+  };
+
+  /** A ball that has dropped into a cup is latched in by the cup's lid. */
+  Sim.prototype._seat = function () {
+    for (const s of this.slots) {
+      const t = s.tile;
+      if (s.lid || !t) continue;
+      const p = t.body.position;
+      if (p.y < s.cy - 2.5 || Math.abs(p.x - s.cx) > 3) continue;
+      t.seated = true;
+      t.body.friction = 0;                      // spins freely in the cup
+      s.lid = Bodies.rectangle(s.cx, s.y0 + C.LID / 2, C.SLOT_W + 4, C.LID, { isStatic: true, restitution: 0 });
+      s.lid.friction = 0;
+      s.lidTick = this.tick;
+      Composite.add(this.world, s.lid);
+      this.calm = 0;
+    }
   };
 
   Sim.prototype._capture = function () {
@@ -295,6 +334,7 @@
   Sim.prototype.fingerprint = function () {
     return this.tick + '|' + this.tiles.map((t) =>
       [t.body.position.x, t.body.position.y, t.body.angle].join(',')).join(';') +
+      '|' + this.slots.map((s) => s.lidTick).join(',') +
       '|' + this.comps.map((c) => c.type === 'pin' ? +c.removed : c.p).join(',');
   };
 

@@ -248,9 +248,7 @@
     const walls = sim.walls.filter((w) => w.kind !== 'frame');
     ctx.fillStyle = 'rgba(0,0,0,.33)';
     walls.forEach((w) => withBox({ x: w.x + 2, y: w.y + 4, a: w.a }, () => { boxPath(w, 0, 2.5); ctx.fill(); }));
-    const g = ctx.createLinearGradient(0, 0, C.W, C.H);
-    g.addColorStop(0, COL.wallA); g.addColorStop(1, COL.wallB);
-    ctx.fillStyle = g;
+    ctx.fillStyle = wallFill();
     // the fill is defined in board space so overlapping blocks merge seamlessly
     walls.forEach((w) => {
       const c = Math.cos(w.a), s = Math.sin(w.a), hw = w.w / 2, hh = w.h / 2;
@@ -263,12 +261,33 @@
     });
   }
 
+  function wallFill() {
+    const g = ctx.createLinearGradient(0, 0, C.W, C.H);
+    g.addColorStop(0, COL.wallA); g.addColorStop(1, COL.wallB);
+    return g;
+  }
+
+  // U-shaped cup that hugs a seated ball
+  function cupPath(s, inset) {
+    const r = C.SLOT_W / 2 - inset;
+    ctx.beginPath();
+    ctx.moveTo(s.cx - r, s.y0 + inset);
+    ctx.lineTo(s.cx - r, s.cy);
+    ctx.arc(s.cx, s.cy, r, Math.PI, 0, true);
+    ctx.lineTo(s.cx + r, s.y0 + inset);
+  }
+
   function drawTray(sim, now) {
-    const st = sim.status(), level = sim.level;
+    const level = sim.level;
     const reveal = G.hintStage > 0 || G.over;
     sim.slots.forEach((s, i) => {
-      ctx.fillStyle = COL.slot;
-      ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+      // solid block, then the cup carved out of it
+      ctx.fillStyle = wallFill();
+      ctx.fillRect(s.x0 - 1, s.y0, s.x1 - s.x0 + 2, s.y1 - s.y0 + 1);
+      cupPath(s, 0); ctx.closePath(); ctx.fillStyle = COL.slot; ctx.fill();
+      const sh = ctx.createLinearGradient(0, s.y0, 0, s.y0 + 16);
+      sh.addColorStop(0, 'rgba(0,0,0,.55)'); sh.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = sh; ctx.fill();
       let line = COL.slotLine, lw = 1.5, dash = [5, 4];
       if (s.tile && reveal) { line = s.tile.ch === level.word[i] ? COL.green : COL.red; dash = []; lw = 2; }
       if (G.over === 'win') {
@@ -276,15 +295,27 @@
         ctx.shadowColor = COL.green; ctx.shadowBlur = 16 * k;
       }
       ctx.strokeStyle = line; ctx.lineWidth = lw; ctx.setLineDash(dash);
-      rr(s.x0 + 2.5, s.y0 + 2.5, s.x1 - s.x0 - 5, s.y1 - s.y0 - 5, 4); ctx.stroke();
+      cupPath(s, 1); ctx.stroke();
       ctx.setLineDash([]); ctx.shadowBlur = 0;
       if (!s.tile && G.hintStage > 0) {
         ctx.fillStyle = 'rgba(244,236,217,.22)'; ctx.font = '800 24px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(level.word[i], s.cx, (s.y0 + s.y1) / 2 + 1);
+        ctx.fillText(level.word[i], s.cx, s.cy + 1);
       }
     });
-    return st;
+  }
+
+  // lids snap shut over a seated ball so later balls can roll across
+  function drawLids(sim) {
+    sim.slots.forEach((s) => {
+      if (!s.lid) return;
+      const k = Math.min(1, (sim.tick - s.lidTick) / 10), w = (C.SLOT_W / 2 + 2) * k;
+      const g = ctx.createLinearGradient(0, s.y0, 0, s.y0 + C.LID);
+      g.addColorStop(0, '#aab2bd'); g.addColorStop(1, '#6f7782');
+      ctx.fillStyle = g;
+      rr(s.x0 - 2, s.y0, w, C.LID, 1.5); ctx.fill();
+      rr(s.x1 + 2 - w, s.y0, w, C.LID, 1.5); ctx.fill();
+    });
   }
 
   function drawTrayMarks(sim) {
@@ -395,23 +426,27 @@
   }
 
   function drawTile(t, now) {
-    const b = t.body, s = C.TILE;
+    const b = t.body, r = C.TILE / 2;
     ctx.save();
-    ctx.translate(b.position.x, b.position.y); ctx.rotate(b.angle);
-    ctx.fillStyle = 'rgba(0,0,0,.38)'; rr(-s / 2 + 1.5, -s / 2 + 4, s, s, 7); ctx.fill();
-    const g = ctx.createLinearGradient(0, -s / 2, 0, s / 2);
-    g.addColorStop(0, COL.ivoryA); g.addColorStop(1, COL.ivoryB);
-    ctx.fillStyle = g; rr(-s / 2, -s / 2, s, s, 6.5); ctx.fill();
-    ctx.strokeStyle = COL.ivoryEdge; ctx.lineWidth = 1; rr(-s / 2 + 0.5, -s / 2 + 0.5, s - 1, s - 1, 6); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.moveTo(-s / 2 + 7, -s / 2 + 2); ctx.lineTo(s / 2 - 7, -s / 2 + 2); ctx.stroke();
-    ctx.fillStyle = COL.glyph; ctx.font = '800 27px ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif';
+    ctx.translate(b.position.x, b.position.y);
+    ctx.fillStyle = 'rgba(0,0,0,.36)'; ctx.beginPath(); ctx.arc(1.5, 3.5, r, 0, Math.PI * 2); ctx.fill();
+    // lighting stays fixed while the ball turns underneath it
+    const g = ctx.createRadialGradient(-7, -9, 2, 0, 0, r);
+    g.addColorStop(0, '#fffdf6'); g.addColorStop(0.55, COL.ivoryA); g.addColorStop(1, COL.ivoryB);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.ivoryEdge; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, r - 0.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.rotate(b.angle);
+    // the letter, an engraved ring and the brass weight all spin with the ball
+    ctx.strokeStyle = 'rgba(120,108,82,.28)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(0, 0, r - 4.5, Math.PI * 0.62, Math.PI * 2.38); ctx.stroke();
+    ctx.fillStyle = COL.amberLo; ctx.beginPath(); ctx.arc(0, r - 4.5, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = COL.glyph; ctx.font = '800 25px ui-sans-serif, system-ui, "Segoe UI", Helvetica, Arial, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(t.ch, 0, 2);
+    ctx.fillText(t.ch, 0, 0.5);
     if (G.over === 'win' && t.slot >= 0) {
       const k = Math.max(0, Math.min(1, (now - G.winAt - t.slot * 90) / 260));
       ctx.strokeStyle = 'rgba(126,212,146,' + k * 0.9 + ')'; ctx.lineWidth = 2.5;
-      rr(-s / 2 + 1, -s / 2 + 1, s - 2, s - 2, 6); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, 0, r - 1, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.restore();
   }
@@ -447,11 +482,12 @@
     ctx.setTransform(G.scale, 0, 0, G.scale, 0, 0);
     drawBackground();
     drawZones(sim.level);
-    drawTray(sim, now);
     drawWalls(sim);
+    drawTray(sim, now);
     drawTrayMarks(sim);
     for (const c of sim.comps) if (c.type === 'gate') drawGate(c, now);
     for (const t of sim.tiles) drawTile(t, now);
+    drawLids(sim);
     for (const c of sim.comps) {
       if (c.type === 'pin') drawPin(sim, c, now);
       else if (c.type === 'rotor') drawRotor(c, now);
