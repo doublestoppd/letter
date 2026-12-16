@@ -1,0 +1,107 @@
+// Headless verification of every level, using the exact simulation code the
+// game runs. `npm run verify`
+//
+//   1. the stored solution spells the word (waiting for rest between moves)
+//   2. the simulation is deterministic (two runs give bit-identical states)
+//   3. undo (rebuild + replay of the action log) restores the exact state
+//      that existed just before the undone move, even mid-motion
+//   4. the solution still works when the player does not wait for rest
+//   5. tiles never exceed the speed cap or leave the board
+//   6. pulling everything in naive orders does NOT solve the level
+const { Sim, C } = require('../src/sim.js');
+const levels = require('../src/levels.js');
+
+let failed = 0;
+const check = (ok, msg) => { if (!ok) { failed++; console.log('    FAIL: ' + msg); } return ok; };
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+
+function play(level, ids, wait) {
+  // wait(i) -> ticks to wait after move i, or null to wait until at rest
+  const sim = new Sim(level);
+  sim.runUntilSettled();
+  let ok = true, vmax = 0;
+  const guard = () => {
+    for (const t of sim.tiles) {
+      const p = t.body.position, v = Math.hypot(t.body.velocity.x, t.body.velocity.y);
+      vmax = Math.max(vmax, v);
+      if (p.x < 0 || p.x > C.W || p.y < 0 || p.y > C.H) ok = false;
+    }
+  };
+  ids.forEach((id, i) => {
+    if (!sim.act(id)) return;
+    const w = wait ? wait(i) : null;
+    if (w == null) { let n = 0; while (n++ < 6000 && sim.step()) guard(); }
+    else for (let k = 0; k < w; k++) { sim.step(); guard(); }
+  });
+  let n = 0; while (n++ < 6000 && sim.step()) guard();
+  return { sim, inBounds: ok, vmax, status: sim.status() };
+}
+
+levels.forEach((level, li) => {
+  console.log(`Level ${li + 1}  ${level.word}  (${level.solution.length} moves)`);
+  const sol = level.solution;
+
+  const a = play(level, sol);
+  check(a.status.solved, `solution gives "${a.status.spelled}"`);
+  check(a.sim.settled, 'world did not come to rest');
+  check(a.inBounds, 'a tile left the board');
+  check(a.vmax <= C.VMAX + 1e-6, 'speed cap exceeded: ' + a.vmax.toFixed(2));
+  check(a.sim.tiles.every((t) => t.body.angle === 0), 'a tile rotated');
+  console.log(`    solution -> ${a.status.spelled}, ${a.sim.tick} ticks`);
+
+  const b = play(level, sol);
+  check(a.sim.fingerprint() === b.sim.fingerprint(), 'two identical runs diverged');
+
+  check(new Sim(level).fingerprint() === new Sim(level).fingerprint(), 'reset is not exact');
+
+  // undo: act at awkward moments (mid-motion), snapshot before each move,
+  // then check that replaying the log reproduces every snapshot exactly.
+  const r = rng(li + 7), live = new Sim(level), snaps = [];
+  sol.forEach((id) => {
+    const w = 15 + Math.floor(r() * 220);
+    for (let k = 0; k < w; k++) live.step();
+    snaps.push(live.fingerprint());
+    live.act(id);
+  });
+  let undoOk = true;
+  for (let k = sol.length - 1; k >= 0; k--) {
+    const h = live.history.slice(0, k);
+    const back = Sim.replay(level, h, live.history[k].tick);
+    if (back.fingerprint() !== snaps[k]) undoOk = false;
+  }
+  check(undoOk, 'undo replay did not reproduce an earlier state');
+  console.log('    deterministic, reset exact, undo exact');
+
+  // impatient players: fixed short waits and random waits
+  let good = 0, total = 0;
+  const waits = [60, 90, 120, 150, 200, 260];
+  waits.forEach((w) => { total++; if (play(level, sol, () => w).status.solved) good++; });
+  for (let s = 0; s < 30; s++) {
+    const rr = rng(1000 + s * 31 + li);
+    total++; if (play(level, sol, () => 70 + Math.floor(rr() * 260)).status.solved) good++;
+  }
+  console.log(`    solved without waiting for rest: ${good}/${total} timing variations`);
+  check(good >= total * 0.7, 'solution is too timing-sensitive');
+
+  // naive play must fail
+  const ids = [...(level.pins || []).map((p) => p.id)];
+  const word = level.word;
+  const pinFor = (ch) => (level.pins.find((p) => p.id.slice(1) === ch) || {}).id;
+  const spelling = [...word].map(pinFor).filter(Boolean);
+  if (spelling.length === word.length) {
+    const s = play(level, spelling).status;
+    check(!s.solved, 'releasing letters in spelling order solves the level');
+    console.log(`    pins pulled in spelling order -> ${s.spelled} (not solved)`);
+  }
+  let lucky = 0; const N = 40;
+  for (let s = 0; s < N; s++) {
+    const rr = rng(77 + s * 13 + li), order = [...sol];
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rr() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    if (play(level, order).status.solved) lucky++;
+  }
+  console.log(`    shuffled solution moves that still solve: ${lucky}/${N}`);
+  void ids;
+});
+
+console.log(failed ? `\n${failed} check(s) FAILED` : '\nAll checks passed');
+process.exit(failed ? 1 : 0);

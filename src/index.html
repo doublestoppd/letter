@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#17191c">
+<title>Letterworks</title>
+<meta name="claude:search" content="Letterworks is a physics-based mechanical word puzzle game with five levels. The player pulls pins, tips rotating ramps, swings flaps and slides gates so that falling letter tiles land in the tray in the right order to spell a word. Dark charcoal board, ivory letter tiles, amber controls, portrait layout for phones. Also describable as a word scramble crossed with a pull-the-pin or contraption puzzle.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="group level">
+      <button id="prev" class="icon" aria-label="Previous level">&#8249;</button>
+      <div class="stat"><span class="label">Level</span><span id="lvl" class="value">1 / 5</span></div>
+      <button id="next" class="icon" aria-label="Next level">&#8250;</button>
+    </div>
+    <div class="stat"><span class="label">Moves</span><span id="moves" class="value">0</span></div>
+    <div class="group">
+      <button id="undo">Undo</button>
+      <button id="reset">Reset</button>
+      <button id="hint">Hint</button>
+    </div>
+  </header>
+  <p id="tip"></p>
+  <main id="stage">
+    <div id="board">
+      <canvas id="c"></canvas>
+      <div id="toast" role="status" aria-live="polite"></div>
+      <div id="panel" hidden>
+        <div id="panel-title"></div>
+        <div id="panel-sub"></div>
+        <div id="panel-btns"></div>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../vendor/matter.min.js"></script>
+<script src="sim.js"></script>
+<script src="levels.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
