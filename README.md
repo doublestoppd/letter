@@ -46,7 +46,7 @@ Stacked balls can only leave bottom-first, queues only release their front
 ball, chambers and pockets hold one ball, and plates only work while they are
 weighted, so the order you do things in is rarely the spelling order. A bad move can make a level unsolvable: use Undo or Reset.
 
-Controls: tap or click amber parts. `Z` undo, `R` reset, `H` hint,
+Controls: tap or click amber parts. `Z` undo, `R` reset, `H` hint, `G` grid,
 arrow keys change level. Hint first reveals the word, then points at the next
 move of a known solution.
 
@@ -75,11 +75,10 @@ flipping a diverter while a ball is still on it sends that ball the other way.
 ## Code layout
 
 ```
-src/sim.js      simulation core (Matter.js, fixed timestep, no DOM)
-src/levels.js   level data: builder for levels 2-5, hand-laid levels 6-10
+src/sim.js      simulation core: a small purpose-built physics engine (no DOM, no dependencies)
+src/levels.js   level data on the 30 px grid: builder for levels 2-5, hand-laid levels 6-10
 src/game.js     canvas rendering, input, HUD
 src/index.html  development page (loads the files above)
-vendor/         matter.min.js 0.20.0
 tools/build.js  inlines everything into letterworks.html
 tools/verify.js headless check of every level (see below)
 tools/try.js    debug runner: node tools/try.js <level> [move | move~ticks ...]
@@ -87,8 +86,7 @@ tools/e2e.js    browser smoke test (Playwright, touch input)
 ```
 
 ```
-npm install
-npm run verify   # physics-verify all ten levels (takes a few minutes)
+npm run verify   # physics-verify all ten levels (about a minute)
 npm run build    # regenerate letterworks.html after editing src/
 ```
 
@@ -102,12 +100,39 @@ survives 36 impatient timings (a move every 3-7 s without waiting) at least
 spelling-order play, 40 shuffles of the solution, doing nothing, and each
 level's hand-listed tempting mistakes (`wrong`) all fail.
 
+### The grid
+
+Levels are laid out on 30 px units: the board is 18 wide and 30 tall. Press
+`G` in the game (or open `letterworks.html#6grid`) for the overlay.
+
+| Thing | Rule |
+|---|---|
+| Wall | 12 px thick, along a grid line: `W(x1, y1, x2, y2)` in grid units |
+| Channel | 2 units between wall lines, leaving 48 px for the 44 px ball |
+| Cups | 2 units apart, centred on grid columns, rims on row 27 |
+| Drop shafts | the 2-unit columns over the tray's ledges: x = 7-N..9-N and 9+N..11+N for an N-letter word |
+| Shaft inner walls | stop at row 24.5 so a ball can roll from the ledge into the tray |
+| Ramps | between grid points; 1:2 is brisk, 1:4 gentle, shallower than 1:6 is slow |
+| Pins | 60 px across a channel; `pin(id, x, y)` and `onPin(letter, x, y)` |
+
+Half units are fine. `onLine`, `top` and `standing` in `levels.js` place balls,
+plates and upright bars on a sloped wall without pixel arithmetic. Mechanism
+sizes (rotor length, lift deck, trapdoor arm) are still given in pixels.
+
 ### Design notes
 
-- **Real physics.** The letters are Matter.js rigid discs moved only by
-  gravity, contact and friction: they roll down ramps, spin, stack and get
-  pushed, and the letter turns with the ball. Nothing is tweened or snapped
-  into a cup.
+- **Real physics, purpose-built.** The game only has two kinds of free body:
+  identical balls, and arms on one hinge. Everything else is fixed or driven
+  along a set path. `sim.js` simulates exactly that - circles against boxes
+  and each other, hinged arms, and moving parts that push and carry - with a
+  sequential-impulse solver at 8 substeps per tick. Balls roll, spin, stack
+  and get pushed by gravity, contact and friction; nothing is tweened or
+  snapped into a cup. (Earlier versions used Matter.js; a general engine
+  needed a growing list of workarounds for this narrow job.)
+- **Same result on every device.** The simulation and the level builder use
+  only `+ - * /` and `Math.sqrt`, which every JavaScript engine computes
+  identically, plus their own sine and cosine. The verifier poisons
+  `Math.sin`, `Math.atan2`, `Math.hypot` and the rest to prove none is used.
 - **Cups.** Each cup has two angled shoulders, so a ball seats dead centre.
   The balls are bottom-weighted (the brass dot): once cradled, a damped
   restoring torque swings the letter upright before the ball comes to rest.
@@ -121,13 +146,12 @@ level's hand-listed tempting mistakes (`wrong`) all fail.
   are logged as `(tick, component)`. Reset rebuilds the level; undo rebuilds
   it and replays the log up to the instant before the last move, which
   reproduces that state exactly (checked bit-for-bit in `verify.js`).
-- **Letter-driven parts are physics too.** The trapdoor is a dynamic body on
-  a hinge whose counterweight is sized for 1.5 balls; nothing scripts when it
-  opens. Plates and tripwires only sense a ball's position and then move an
+- **Letter-driven parts are physics too.** The trapdoor is a dynamic arm on
+  a hinge whose counterweight is sized for 1.5 balls; its end stop takes part
+  in the solve, so one ball is held and two are not, with nothing scripted. Plates and tripwires only sense a ball's position and then move an
   ordinary gate or pin. The wheel and lift are kinematic bodies that push and
   carry balls by contact.
-- **At rest** is judged by net travel, not instantaneous velocity, so a ball
-  trembling on the sprung trapdoor still counts as settled. The tray limits
+- **At rest** is judged by net travel from an anchor point. The tray limits
   sideways speed so a ball arriving from a tall shaft cannot skip a cup.
 - **Levels are data.** A level is a word plus lists of walls, tiles, pins,
   gates, rotors, seesaws, wheels and plates; the tray is generated from the word length. Add an entry

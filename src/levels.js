@@ -1,23 +1,62 @@
 /*
  * Letterworks — level data.
  *
- * A level is plain data: static walls, letter tiles and three kinds of
- * player-operated mechanism (pins, gates, rotors). The destination tray is
- * generated from the word length. `solution` is a verified action sequence
- * (checked by `npm run verify`) and also drives the hint button.
+ * A level is plain data: static walls, letter balls and mechanisms. The
+ * destination tray is generated from the word length. `solution` is a
+ * verified action sequence (checked by `npm run verify`) and also drives the
+ * hint button; `wrong` lists tempting sequences that must NOT solve it.
  *
- * Coordinates are in a 540 x 900 logical space.
- *   R(x, y, w, h)          axis-aligned block from its top-left corner
- *   S(x1, y1, x2, y2, t)   slab whose top surface runs left-to-right from
- *                          (x1,y1) to (x2,y2)
+ * THE GRID
+ * --------
+ * Levels are laid out on a grid of 30 px units: the board is 18 wide and 30
+ * tall, (0,0) top-left, y down. Half units are fine; anything finer is a
+ * smell. House dimensions:
+ *
+ *   wall        12 px thick, drawn along a grid line        W(x1, y1, x2, y2)
+ *   channel     2 units between wall lines = 48 px clear    (ball is 44 px)
+ *   cups        2 units apart, centred on grid columns
+ *   drop shafts the 2-unit columns over the tray's two ledges: for an N-letter
+ *               word, x = 7-N .. 9-N on the left and 9+N .. 11+N on the right
+ *               (tray(N).shaftL / shaftR give gx0, gx1, gcx)
+ *   tray        cup rims on row 27; shaft inner walls stop at row 24.5 so a
+ *               ball can roll from the ledge into the tray
+ *   ramps       run between grid points; 1:2 is brisk, 1:4 gentle, anything
+ *               shallower than 1:6 is slow
+ *   pins        60 px long across a channel; a ball on a pin at row y sits
+ *               with its centre 26 px above it
+ *
+ * Helpers below take grid units and produce the pixel data the simulation
+ * reads, so nothing in a level needs pixel arithmetic except the few
+ * mechanism sizes (given in px).
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory(require('./sim.js'));
   else root.LetterLevels = factory(root.LetterSim);
 })(typeof self !== 'undefined' ? self : this, function (LS) {
   'use strict';
-  const { R, S, ring } = LS;
+  const { W, U, ring, DEG } = LS;
   const levels = [];
+
+  // ---- grid helpers ---------------------------------------------------------
+
+  /** Horizontal pin across a channel centred on grid point (gx, gy). */
+  const pin = (id, gx, gy, o) => Object.assign({ id, x: gx * U, y: gy * U, len: 60 }, o);
+  /** Ball resting on a horizontal pin at (gx, gy). */
+  const onPin = (ch, gx, gy) => ({ ch, x: gx * U, y: gy * U - 26.5 });
+  /** A W() wall's centre-line as a function: grid x -> grid y. */
+  const line = (x1, y1, x2, y2) => { const f = (x) => y1 + (x - x1) * (y2 - y1) / (x2 - x1); f.pts = [x1, y1, x2, y2]; return f; };
+  /** Pixel y of the top surface of that wall at pixel x. */
+  const top = (f, px) => {
+    const [x1, y1, x2, y2] = f.pts, dx = x2 - x1, dy = y2 - y1;
+    return f(px / U) * U - 6 * Math.sqrt(dx * dx + dy * dy) / Math.abs(dx);
+  };
+  /** Ball resting on that wall with its centre at pixel x (dropped in half a pixel high). */
+  const onLine = (ch, f, px) => {
+    const [x1, y1, x2, y2] = f.pts, dx = x2 - x1, dy = y2 - y1;
+    return { ch, x: px, y: f(px / U) * U - 28 * Math.sqrt(dx * dx + dy * dy) / Math.abs(dx) - 0.5 };
+  };
+  /** Upright bar (gate or pin body) of height h standing on that wall at pixel x: its centre y. */
+  const standing = (f, px, h) => top(f, px) + 2 - h / 2;
 
   // ---------------------------------------------------------------------------
   // Levels 2-5 share one chassis: two pinned stacks feeding a funnel, a centre
@@ -26,101 +65,93 @@
   // holding chamber. `machine()` only expands a short description into plain
   // level data; nothing here is special-cased by the simulation.
   // ---------------------------------------------------------------------------
-  const K = Math.tan(20 * Math.PI / 180), COS = Math.cos(20 * Math.PI / 180);
-  const yL = (x) => 482 + (214 - x) * K;      // left collector surface
-  const yR = (x) => 482 + (x - 326) * K;      // right collector surface
+  const A12 = 26.56505117707799;              // a 1:2 ramp, in degrees
+  const FLAP = Math.sqrt(5) * U;              // a flap spanning a 2-unit chamber along a 1:2 ramp
 
   function machine(o) {
-    const t = LS.tray(o.word.length), sL = t.shaftL, sR = t.shaftR;
+    const t = LS.tray(o.word.length), l0 = t.shaftL.gx0, l1 = t.shaftL.gx1, r0 = t.shaftR.gx0, r1 = t.shaftR.gx1;
     const walls = [], tiles = [], pins = [], gates = [], rotors = [], zones = [];
 
-    // pinned stacks (strings are bottom -> top)
+    // pinned stacks in the channels x 6..8 and 10..12 (strings are bottom -> top)
     const stack = (cx, letters, pre, knob) => {
       [...letters].forEach((ch, i) => {
-        const y = 270 - 66 * i;
-        pins.push({ id: pre + ch, x: cx, y, len: 72, knob });
-        tiles.push({ ch, x: cx, y: y - 26 });
+        pins.push(pin(pre + ch, cx, 9 - 2 * i, { knob }));
+        tiles.push(onPin(ch, cx, 9 - 2 * i));
       });
-      return 270 - 66 * (letters.length - 1) - 66;
+      return 11 - 2 * letters.length;
     };
-    const topX = stack(200, o.X, 'x', 'l'), topY = stack(340, o.Y, 'y', 'r');
-    walls.push(R(160, topX, 12, 330 - topX), R(228, topX, 12, 290 - topX));
-    walls.push(R(300, topY, 12, 290 - topY), R(368, topY, 12, 330 - topY));
-    walls.push(S(160, 330, 242, 370), S(298, 370, 380, 330));           // funnel
-    walls.push(R(204, 362, 10, 40), R(326, 362, 10, 40));               // stops: a ball cannot leave over the raised end
+    const topX = stack(7, o.X, 'x', 'l'), topY = stack(11, o.Y, 'y', 'r');
+    walls.push(W(6, topX, 6, 11), W(8, topX, 8, 9.7), W(10, topY, 10, 9.7), W(12, topY, 12, 11));
+    walls.push(W(6, 11, 7.7, 11.85), W(12, 11, 10.3, 11.85));             // funnel (stops short so the mouth is a full 48 px)
+    walls.push(W(8, 12, 8, 13.2), W(10, 12, 10, 13.2));                 // stops: a ball cannot leave over the raised end
 
-    rotors.push({ id: 'r1', pivot: [270, 450], len: 120, angles: [-20, 20], state: o.rotor || 0 });
-    walls.push(R(222, 490, 96, 12));
+    rotors.push({ id: 'r1', pivot: [9 * U, 15 * U], len: 120, angles: [-20, 20], state: o.rotor || 0 });
+    walls.push(W(8, 16.5, 10, 16.5));
 
     // drop shafts
-    walls.push(R(sL.x0 - 12, 400, 12, 270), R(sR.x1, 400, 12, 270));
+    walls.push(W(l0, 13, l0, 23), W(r1, 13, r1, 23));
 
-    // ---- left collector ----
+    // ---- left collector (1:2 ramp from the rotor down to the shaft) ----
     const L = o.left;
     if (!L) {
-      walls.push(S(sL.x1, yL(sL.x1), 222, yL(222)));
-      walls.push(R(sL.x1, yL(sL.x1), 10, (L === 0 ? 672 : 742) - yL(sL.x1)));
+      const y = 16.5 + 0.5 * (8 - l1);
+      walls.push(W(8, 16.5, l1, y), W(l1, y, l1, L === 0 ? 22 : 24.5));
     } else {
-      // chamber right next to the shaft; its floor releases onto a short ramp
-      // that rejoins the shaft lower down
-      const h0 = sL.x1 + 10, h1 = h0 + 57, fy = Math.round(yL(h0) + 62);
-      walls.push(S(h1, yL(h1), 222, yL(222)));
-      rotors.push({ id: 'fl', pivot: [h0 + 2, yL(h0) + 5], len: (h1 - h0) / COS, off: 0, angles: [-20, -90], state: L.open ? 1 : 0 });
-      walls.push(R(sL.x1, yL(h0), 10, fy + 10 - yL(h0)));
-      walls.push(R(h1 - 1, yL(h1) + 2, 12, fy + 10 - yL(h1) - 2));
-      floor(L, 'l', h0 + 28, fy, 1);
-      walls.push(S(sL.x1, fy + 98, h1 + 16, fy + 68));
-      walls.push(R(sL.x1, fy + 98, 10, 742 - fy - 98));
-      zones.push({ x: h0, y: fy - 52, w: 56, h: 48, label: 'HOLD', ly: fy + 16 });
+      // chamber in the two columns next to the shaft; its floor releases onto
+      // a short ramp that rejoins the shaft lower down
+      const c0 = l1, c1 = l1 + 2, y1 = 16.5 + 0.5 * (8 - c1), y0 = y1 + 1, fy = y0 + 2;
+      walls.push(W(8, 16.5, c1, y1));
+      rotors.push({ id: 'fl', pivot: [c0 * U, y0 * U], len: FLAP, off: 0, angles: [-A12, -90], state: L.open ? 1 : 0 });
+      walls.push(W(c0, y0, c0, fy + 0.25), W(c1, y1, c1, fy + 2));
+      floor(L, 'l', c0 + 1, fy);
+      walls.push(W(c0, fy + 3, c1, fy + 2), W(c0, fy + 3, c0, 24.5));
+      zones.push({ x: c0 * U + 6, y: fy * U - 52, w: 48, h: 48, label: 'HOLD', ly: fy * U + 16 });
     }
 
     // ---- right collector ----
-    const Rt = o.right;
+    const Rt = o.right, yR = 16.5 + 0.5 * (r0 - 10);
     if (!Rt) {
-      walls.push(S(318, yR(318), sR.x0, yR(sR.x0)));
+      walls.push(W(10, 16.5, r0, yR));
     } else {
-      // chamber in the middle of the ramp, directly above slot 5
-      const sl = t.slots[4], p0 = sl.cx - 28, p1 = sl.cx + 28, h0 = p0 - 1, fy = Math.round(yR(p1) + 62);
-      walls.push(S(318, yR(318), h0, yR(h0)), S(p1, yR(p1), sR.x0, yR(sR.x0)));
-      rotors.push({ id: 'fr', pivot: [p1 - 2, yR(p1) + 5], len: (p1 - h0) / COS, off: 0, angles: [200, 270], state: Rt.open ? 1 : 0 });
-      const bottom = Rt.exit === 'direct' ? 742 : fy + 10;
-      walls.push(R(p0 - 12, yR(h0) + 2, 12, bottom - yR(h0) - 2), R(p1, yR(p1), 12, bottom - yR(p1)));
-      floor(Rt, 'r', (p0 + p1) / 2, fy, 1);
-      if (Rt.exit === 'cross') walls.push(S(sL.x1, 736, p1 + 12, 640));   // long ramp back to the LEFT shaft
-      zones.push({ x: p0, y: fy - 52, w: 56, h: 48, label: 'HOLD', ly: fy + 16 });
+      // chamber in the middle of the ramp, directly above cup 5
+      const cg = t.slots[4].cx / U, c0 = cg - 1, c1 = cg + 1, y0 = 16.5 + 0.5 * (c0 - 10), y1 = y0 + 1, fy = y1 + 2;
+      walls.push(W(10, 16.5, c0, y0), W(c1, y1, r0, yR));
+      rotors.push({ id: 'fr', pivot: [c1 * U, y1 * U], len: FLAP, off: 0, angles: [180 + A12, 270], state: Rt.open ? 1 : 0 });
+      if (Rt.exit === 'direct') walls.push(W(c0, y0, c0, 24.5), W(c1, y1, c1, 24.5));
+      else {
+        walls.push(W(c0, y0, c0, fy), W(c1, y1, c1, fy + 1.75));
+        walls.push(W(l1, 24.5, c1, fy + 1.75));                         // long ramp back to the LEFT shaft
+      }
+      floor(Rt, 'r', cg, fy);
+      zones.push({ x: c0 * U + 6, y: fy * U - 52, w: 48, h: 48, label: 'HOLD', ly: fy * U + 16 });
     }
-    walls.push(R(sR.x0 - 10, yR(sR.x0), 10, 742 - yR(sR.x0)));
+    walls.push(W(r0, yR, r0, 24.5));
 
-    function floor(spec, side, x, y, dir) {
-      if (spec.floor === 'gate') gates.push({ id: 'g' + side, x, y, w: 68, h: 8, slide: [62 * dir, 0] });
-      else pins.push({ id: 'p' + side, x, y, len: 72, knob: 'r' });
+    function floor(spec, side, gx, gy) {
+      if (spec.floor === 'gate') gates.push({ id: 'g' + side, x: gx * U, y: gy * U, w: 60, h: 8, slide: [60, 0] });
+      else pins.push(pin('p' + side, gx, gy, { knob: 'r' }));
     }
-    return { word: o.word, title: o.title, tip: o.tip, walls, tiles, pins, gates, rotors, zones, solution: o.solution };
+    return { word: o.word, title: o.title, tip: o.tip, walls, tiles, pins, gates, rotors, zones, solution: o.solution, wrong: o.wrong };
   }
 
   // 1 — CAT: pins and release order -------------------------------------------
-  (function () {
-    const t = LS.tray(3), sL = t.shaftL, sR = t.shaftR;
-    levels.push({
-      word: 'CAT',
-      title: 'Pull the pin',
-      tip: 'Tap an amber pin to pull it. A ball entering the tray from the right keeps rolling until it drops into the farthest empty cup.',
-      walls: [
-        R(sL.x0 - 12, 280, 12, 390), R(sL.x1, 280, 10, 462),             // left drop shaft
-        S(250, 470, sR.x0, 527), S(sR.x1, 517, 528, 470),                // shared funnel
-        R(sR.x0 - 10, 527, 10, 215), R(sR.x1, 517, 12, 153),             // right drop shaft
-        R(260, 250, 12, 130), R(328, 250, 12, 130),                      // perch
-        R(440, 250, 12, 130), R(508, 250, 12, 130),                      // perch
-      ],
-      tiles: [{ ch: 'C', x: sL.cx, y: 344 }, { ch: 'T', x: 300, y: 334 }, { ch: 'A', x: 480, y: 334 }],
-      pins: [
-        { id: 'pC', x: sL.cx, y: 370, len: 72, knob: 'l' },
-        { id: 'pT', x: 300, y: 360, len: 72, knob: 'l' },
-        { id: 'pA', x: 480, y: 360, len: 72, knob: 'l' },
-      ],
-      solution: ['pT', 'pA', 'pC'],
-    });
-  })();
+  // shafts: left 4..6, right 12..14
+  levels.push({
+    word: 'CAT',
+    title: 'Pull the pin',
+    tip: 'Tap an amber pin to pull it. A ball entering the tray from the right keeps rolling until it drops into the farthest empty cup.',
+    walls: [
+      W(4, 9, 4, 23), W(6, 9, 6, 24.5),                                  // left drop shaft
+      W(8, 15, 12, 17), W(17, 15, 14, 16.5),                             // shared funnel
+      W(12, 17, 12, 24.5), W(14, 16.5, 14, 23),                          // right drop shaft
+      W(9, 8, 9, 12), W(11, 8, 11, 12),                                  // perch
+      W(14, 8, 14, 12), W(16, 8, 16, 12),                                // perch
+      W(8, 15, 8, 13.5), W(17, 15, 17, 13.5),
+    ],
+    tiles: [onPin('C', 5, 12), onPin('T', 10, 11.5), onPin('A', 15, 11.5)],
+    pins: [pin('pC', 5, 12, { knob: 'l' }), pin('pT', 10, 11.5, { knob: 'l' }), pin('pA', 15, 11.5, { knob: 'l' })],
+    solution: ['pT', 'pA', 'pC'],
+  });
 
   // 2 — FISH: shared funnel + rotating ramp ------------------------------------
   levels.push(machine({
@@ -161,79 +192,82 @@
   // A counterweighted trapdoor: a hinged arm whose tip is the floor of a tube.
   // The counterweight carries one ball; a second ball overloads it, the arm
   // swings down, both balls leave, and the weight swings it shut again.
+  // pivot in px; d = distance from the pivot to the tube's centre-line.
   function trapdoor(id, pivot, d, tipLen, cwLen) {
     const mBall = 0.002 * Math.PI * 22 * 22, mBar = 0.001 * (tipLen + cwLen) * 10;
     const need = 1.5 * mBall * d + mBar * (tipLen - cwLen) / 2, at = cwLen - 15;
     return { id, pivot, arm: [-tipLen, cwLen], min: -58, max: 0, weight: { at, w: 30, h: 30, density: need / (at * 900) } };
   }
-  const line = (x0, y0, x1, y1) => (x) => y0 + (x - x0) * (y1 - y0) / (x1 - x0);
 
   // 6 - BOLT: counterweighted trapdoor -----------------------------------------
+  // shafts: left 3..5, right 13..15
   (function () {
-    const t = LS.tray(4), sL = t.shaftL, sR = t.shaftR, rail = line(40, 96, 300, 158);
-    const q = [['B', 270], ['T', 208], ['O', 146], ['L', 84]];           // front of the queue first
+    const rail = line(2, 3, 10, 5);
+    const q = [['B', 10], ['T', 8], ['O', 6], ['L', 4]];                 // front of the queue first; pin columns
     levels.push({
       word: 'BOLT', title: 'Counterweight',
       tip: 'The balls queue on the rail, so only the front one can leave. The counterweighted trapdoor holds one ball and gives way under two.',
       walls: [
-        R(28, 40, 12, 68), S(40, 96, 300, 158),                         // magazine rail
-        R(300, 158, 12, 68), R(372, 90, 12, 136),                        // neck above the rotor
-        S(254, 366, 310, 348), R(194, 290, 12, 270), R(254, 366, 12, 62), // trapdoor tube
-        S(sL.x1, 640, 330, 590), R(330, 540, 12, 62),                    // collector to the left shaft
-        R(sL.x1, 640, 10, 102), R(sL.x0 - 12, 400, 12, 270),
-        R(388, 340, sR.x0 - 388, 402), R(sR.x1, 240, 12, 430),           // right shaft
+        W(2, 3, 2, 1.2), W(2, 3, 10, 5),                                 // magazine rail
+        W(10, 5, 10, 7.5), W(12, 2, 12, 7.5),                            // neck above the rotor
+        W(9.5, 11.5, 8, 12), W(9.5, 11.5, 13, 11),                       // floor under the rotor, guiding left
+        W(6, 8, 6, 18.5), W(8, 12, 8, 13.8),                             // trapdoor tube
+        W(5, 21.5, 10.5, 19.5), W(10.5, 19.5, 10.5, 18.5),               // collector to the left shaft
+        W(5, 21.5, 5, 24.5), W(3, 14, 3, 23),
+        W(13, 11, 13, 24.5), W(15, 7, 15, 23),                           // right shaft
       ],
-      tiles: q.map(([ch, x]) => ({ ch, x, y: rail(x) - 23 })),
-      pins: q.map(([ch, x]) => ({ id: 'p' + ch, x: x + 26, y: rail(x + 26) - 28, len: 56, dir: 'v', knob: 'u' })),
-      rotors: [{ id: 'r1', pivot: [342, 290], len: 120, angles: [-20, 20], state: 0 }],
-      seesaws: [trapdoor('trap', [330, 440], 100, 122, 55)],
+      tiles: q.map(([ch, gx]) => onLine(ch, rail, gx * U - 26)),
+      pins: q.map(([ch, gx]) => ({ id: 'p' + ch, x: gx * U, y: standing(rail, gx * U, 56), len: 56, dir: 'v', knob: 'u' })),
+      rotors: [{ id: 'r1', pivot: [11 * U, 9.5 * U], len: 120, angles: [-20, 20], state: 0 }],
+      seesaws: [trapdoor('trap', [10.5 * U, 14.5 * U], 105, 127, 55)],
       solution: ['pB', 'r1', 'pT', 'r1', 'pO', 'r1', 'pL'],
       wrong: [['pB', 'pT', 'pO', 'pL'], ['r1', 'pB', 'pT', 'pO', 'pL'], ['pB', 'pT', 'r1', 'pO', 'pL']],
     });
   })();
 
   // 7 - CLAMP: pressure plate, remote gate, lift ---------------------------------
+  // shaft: left 2..4. Lift in the channel 12..14.
   (function () {
-    const t = LS.tray(5), sL = t.shaftL, rail = line(110, 300, 368, 262);
+    const rail = line(12, 9, 4, 10.5), plate = line(7.5, 5.5, 5.5, 5.75), shelf = line(14, 13.5, 17.5, 12.6);
     levels.push({
       word: 'CLAMP', title: 'Dead weight',
       tip: 'A ball resting on the pressure plate holds the far gate open, and only for as long as it stays there. The lift carries the next ball up.',
       walls: [
-        R(sL.x0 - 12, 100, 12, 570),
-        S(110, 172, 240, 153), R(sL.x1, 172, 10, 70),                    // door ramp into the shaft
-        S(234, 152, 292, 146), S(290, 146, 368, 134),                    // plate floor, top ramp
-        R(368, 134, 12, 570), R(430, 90, 12, 250), R(430, 414, 12, 290), // lift shaft
-        S(430, 402, 530, 382), R(526, 330, 12, 60),                      // feeder shelf
-        S(110, 300, 368, 262), R(sL.x1, 300, 10, 442),                   // magazine rail
+        W(2, 2, 2, 23),
+        W(12, 4.75, 7.5, 5.5), W(7.5, 5.5, 5.5, 5.75), W(5.5, 5.75, 4, 6.25), // top ramp, plate floor, door ramp
+        W(4, 6.25, 4, 8.25), W(12, 9, 4, 10.5), W(4, 10.5, 4, 24.5),     // magazine rail into the shaft
+        W(12, 4.75, 12, 23), W(14, 2.5, 14, 11.25), W(14, 13.5, 14, 23), // lift shaft
+        W(14, 13.5, 17.5, 12.6), W(17.5, 12.6, 17.5, 11),                // feeder shelf
       ],
       tiles: [
-        { ch: 'C', x: 166, y: rail(166) - 23 }, { ch: 'L', x: 210, y: rail(210) - 23 }, { ch: 'M', x: 262, y: rail(262) - 23 },
-        { ch: 'A', x: 403, y: 378 }, { ch: 'P', x: 452, y: 372 },
+        onLine('C', rail, 177), onLine('L', rail, 223), onLine('M', rail, 297),
+        { ch: 'A', x: 389, y: 377 }, onLine('P', shelf, 434),
       ],
-      pins: [{ id: 'pM', x: 236, y: rail(236) - 28, len: 56, dir: 'v', knob: 'u' }],
+      pins: [{ id: 'pM', x: 9 * U, y: standing(rail, 9 * U, 56), len: 56, dir: 'v', knob: 'u' }],
       gates: [
-        { id: 'G', x: 140, y: rail(140) - 30, w: 8, h: 60, slide: [0, -58], ctrl: false },
-        { id: 'door', x: 230, y: 122, w: 8, h: 56, slide: [0, -54] },
-        { id: 'lift', look: 'lift', x: 405, y: 406, w: 46, h: 8, a: -8 * Math.PI / 180, slide: [0, -276], ticks: 110,
-          parts: [{ dx: 0, dy: 152, w: 48, h: 292 }] },
+        { id: 'G', x: 5 * U, y: standing(rail, 5 * U, 60), w: 8, h: 60, slide: [0, -58], ctrl: false },
+        { id: 'door', x: 5.5 * U, y: standing(plate, 5.5 * U, 56), w: 8, h: 56, slide: [0, -54] },
+        { id: 'lift', look: 'lift', x: 13 * U, y: 13.5 * U, w: 46, h: 8, a: -8 * DEG, slide: [0, -9 * U], ticks: 110,
+          parts: [{ dx: 0, dy: 152, w: 46, h: 292 }] },
       ],
-      plates: [{ id: 'plate', seg: [238, 151, 290, 146], zone: [234, 104, 292, 140], targets: ['G'], mode: 'hold' }],
+      plates: [{ id: 'plate', seg: [171, top(plate, 171) - 1, 222, top(plate, 222) - 1], zone: [169, 105, 236, 162], targets: ['G'], mode: 'hold' }],
       solution: ['lift', 'door', 'door', 'lift', 'lift', 'pM', 'door'],
       wrong: [['lift', 'pM', 'door', 'door', 'lift', 'lift', 'door'], ['lift', 'door', 'lift', 'lift', 'pM'], ['pM', 'lift', 'door']],
     });
   })();
 
   // 8 - PIVOT: storage wheel -----------------------------------------------------
+  // shaft: left 2..4. Wheel centred on (9, 11) under a feed tower in 8..10.
   (function () {
-    const t = LS.tray(5), sL = t.shaftL, cx = 270, cy = 330;
+    const cx = 9 * U, cy = 11 * U;
     levels.push({
       word: 'PIVOT', title: 'Carousel',
       tip: 'The wheel turns a quarter either way. A ball in the top pocket rides round; whatever reaches the bottom drops out, and the next ball falls in on top.',
       walls: [
         ...ring(cx, cy, 64, [[242, 298], [62, 118]]),
-        R(cx - 36, 70, 12, 204), R(cx + 24, 70, 12, 204),                // feed tower
-        S(sL.x1, 560, 340, 500), R(340, 430, 12, 82),
-        R(sL.x1, 560, 10, 182), R(sL.x0 - 12, 420, 12, 250),
+        W(8, 2.5, 8, 9), W(10, 2.5, 10, 9),                              // feed tower
+        W(4, 19, 11.5, 17), W(11.5, 17, 11.5, 15),                       // collector to the left shaft
+        W(4, 19, 4, 24.5), W(2, 14, 2, 23),
       ],
       tiles: [...'IPTVO'].map((ch, i) => ({ ch, x: cx, y: 293 - 44 * i })),
       wheels: [{ id: 'w', x: cx, y: cy, r: 62 }],
@@ -243,35 +277,32 @@
   })();
 
   // 9 - WINCH: linked gates (escapement) + letter-tripped releases ---------------
+  // shafts: left 2..4, right 14..16. Neck 5..7 over the rotor.
   (function () {
-    const t = LS.tray(5), sL = t.shaftL, sR = t.shaftR, rail = line(210, 150, 380, 126);
+    const rail = line(12.5, 4, 7, 5), guide = line(5, 11.75, 4, 12.25), ramp = line(7, 11.5, 14, 14);
+    const gaX = 7.75 * U, w = onLine('W', rail, gaX + 26.5), c = onLine('C', rail, gaX + 70.5), n = onLine('N', rail, gaX + 114.5);
     levels.push({
       word: 'WINCH', title: 'Tripwire',
       tip: 'The two linked gates let one ball through per pair of taps. The first ball down each side trips a wire that frees the ball locked on the opposite side.',
       walls: [
-        S(210, 150, 380, 126), R(380, 76, 10, 52),                       // magazine rail
-        R(198, 150, 12, 76), R(126, 84, 12, 142),                        // neck above the rotor
-        R(sL.x0 - 12, 60, 12, 610), R(sL.x1, 140, 10, 90),               // left perch + shaft
-        S(sL.x1, 372, 150, 356), R(sL.x1, 372, 10, 370),
-        S(222, 352, sR.x0, 420), R(sR.x0 - 10, 420, 10, 322),            // long ramp to the right shaft
-        R(sR.x0 - 10, 140, 10, 90), R(sR.x1, 60, 12, 610),
+        W(12.5, 4, 7, 5), W(12.5, 4, 12.5, 2.5),                         // magazine rail
+        W(5, 2.5, 5, 7.5), W(7, 5, 7, 7.5),                              // neck above the rotor
+        W(2, 2, 2, 23), W(4, 3.5, 4, 7.5), W(4, 12.25, 4, 24.5),         // left perch + shaft
+        W(5, 11.75, 4, 12.25), W(5, 11.75, 7, 11.5),                     // floor under the rotor
+        W(7, 11.5, 14, 14), W(14, 14, 14, 24.5),                         // long ramp to the right shaft
+        W(14, 3.5, 14, 7.5), W(16, 2, 16, 23),
       ],
-      tiles: [
-        { ch: 'W', x: 256, y: rail(256) - 23 }, { ch: 'C', x: 300, y: rail(300) - 23 }, { ch: 'N', x: 344, y: rail(344) - 23 },
-        { ch: 'I', x: sL.cx, y: 174 }, { ch: 'H', x: sR.cx, y: 174 },
-      ],
-      pins: [
-        { id: 'pI', x: sL.cx, y: 200, len: 72, knob: 'l', locked: true },
-        { id: 'pH', x: sR.cx, y: 200, len: 72, knob: 'r', locked: true },
-      ],
+      tiles: [w, c, n, onPin('I', 3, 6.5), onPin('H', 15, 6.5)],
+      pins: [pin('pI', 3, 6.5, { knob: 'l', locked: true }), pin('pH', 15, 6.5, { knob: 'r', locked: true })],
       gates: [
-        { id: 'ga', x: 230, y: rail(230) - 28, w: 8, h: 56, slide: [0, -52], group: 'esc' },
-        { id: 'gb', x: 278, y: 79, w: 8, h: 56, slide: [0, -34], open: true, group: 'esc' },
+        { id: 'ga', x: gaX, y: standing(rail, gaX, 56), w: 8, h: 56, slide: [0, -52], group: 'esc' },
+        // drops into the notch between the first two balls
+        { id: 'gb', x: (w.x + c.x) / 2, y: (w.y + c.y) / 2 - 13 - 28, w: 8, h: 56, slide: [0, -34], open: true, group: 'esc' },
       ],
-      rotors: [{ id: 'r1', pivot: [168, 290], len: 120, angles: [-20, 20], state: 1 }],
+      rotors: [{ id: 'r1', pivot: [6 * U, 9.5 * U], len: 120, angles: [-20, 20], state: 1 }],
       plates: [
-        { id: 'tl', seg: [104, 371, 148, 357], zone: [50, 330, 150, 365], targets: ['pH'], mode: 'latch' },
-        { id: 'tr', seg: [310, 379, 390, 404], zone: [300, 340, 400, 398], targets: ['pI'], mode: 'latch' },
+        { id: 'tl', seg: [123, top(guide, 123) - 1, 149, top(guide, 149) - 1], zone: [98, 262, 165, 372], targets: ['pH'], mode: 'latch' },
+        { id: 'tr', seg: [310, top(ramp, 310) - 1, 390, top(ramp, 390) - 1], zone: [300, 335, 400, 410], targets: ['pI'], mode: 'latch' },
       ],
       solution: ['r1', 'ga', 'ga', 'r1', 'ga', 'ga', 'r1', 'ga'],
       wrong: [['ga', 'ga', 'ga', 'ga', 'ga'], ['r1', 'ga', 'ga', 'ga', 'ga', 'ga'], ['ga', 'ga', 'r1', 'ga', 'ga', 'r1', 'ga']],
@@ -279,31 +310,32 @@
   })();
 
   // 10 - SPRING: wheel + trapdoor + lift + tripwire ------------------------------
+  // shafts: left 1..3, right 15..17. Wheel on (8, 10); tube 7..9; lift 5..7.
   (function () {
-    const t = LS.tray(6), sL = t.shaftL, sR = t.shaftR, cx = 250, cy = 300;
+    const cx = 8 * U, cy = 10 * U;
     levels.push({
       word: 'SPRING', title: 'Clockwork',
       tip: 'The wheel has two ways out: down into the trapdoor tube, or out to the right. The first pair to fall through the trapdoor trips the wire that frees G.',
       walls: [
         ...ring(cx, cy, 64, [[242, 298], [62, 118], [350, 45]]),
-        R(cx - 36, 56, 12, 188), R(cx + 24, 56, 12, 188),                // feed tower
-        R(cx + 24, 378, 12, 112), R(cx - 36, 445, 12, 170),              // trapdoor tube
-        R(152, 400, 12, 215),                                            // lift shaft
-        S(sL.x1, 700, 345, 640), R(345, 600, 12, 52),                    // collector to the left shaft
-        R(sL.x1, 700, 10, 42), R(sL.x0 - 12, 400, 12, 270),
-        S(296, 388, sR.x0, 425), R(sR.x0 - 10, 425, 10, 317),            // right ramp + shaft
-        R(sR.x0 - 10, 140, 10, 90), R(sR.x1, 60, 12, 610),
+        W(7, 1.9, 7, 8), W(9, 1.9, 9, 8),                                // feed tower
+        W(9, 12.6, 9, 16.4), W(7, 15.5, 7, 19.5),                        // trapdoor tube
+        W(5, 13, 5, 20.5),                                               // lift shaft
+        W(3, 23.25, 12, 21), W(12, 21, 12, 20),                          // collector to the left shaft
+        W(3, 23.25, 3, 24.5), W(1, 13, 1, 23),
+        W(9.5, 13, 15, 14.25), W(15, 14.25, 15, 24.5),                   // right ramp + shaft
+        W(15, 3.5, 15, 7.5), W(17, 2, 17, 23),
       ],
       tiles: [
         ...[...'SRNI'].map((ch, i) => ({ ch, x: cx, y: 263 - 44 * i })),
-        { ch: 'P', x: 189, y: 560 }, { ch: 'G', x: sR.cx, y: 174 },
+        { ch: 'P', x: 181, y: 556 }, onPin('G', 16, 6.5),
       ],
-      pins: [{ id: 'pG', x: sR.cx, y: 200, len: 72, knob: 'r', locked: true }],
-      gates: [{ id: 'lift', look: 'lift', x: 189, y: 590, w: 50, h: 8, a: 8 * Math.PI / 180, slide: [0, -152], ticks: 70,
+      pins: [pin('pG', 16, 6.5, { knob: 'r', locked: true })],
+      gates: [{ id: 'lift', look: 'lift', x: 6 * U, y: 19.5 * U, w: 46, h: 8, a: 8 * DEG, slide: [0, -5 * U], ticks: 70,
         parts: [{ dx: 0, dy: 14, w: 46, h: 20 }] }],
       wheels: [{ id: 'w', x: cx, y: cy, r: 62 }],
-      seesaws: [trapdoor('trap', [350, 505], 100, 122, 55)],
-      plates: [{ id: 'tl', seg: [228, 572, 292, 572], zone: [222, 545, 300, 625], targets: ['pG'], mode: 'latch' }],
+      seesaws: [trapdoor('trap', [11.5 * U, 17 * U], 105, 127, 55)],
+      plates: [{ id: 'tl', seg: [218, 575, 290, 575], zone: [214, 555, 300, 640], targets: ['pG'], mode: 'latch' }],
       solution: ['w<', 'w<', 'lift', 'w>', 'w<', 'w<', 'w<'],
       wrong: [['w>'], ['w<', 'w<', 'w>', 'lift'], ['lift', 'w<', 'w<', 'w<', 'w<', 'w>']],
     });

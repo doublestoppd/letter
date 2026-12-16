@@ -195,6 +195,7 @@
     if (k === 'z' || k === 'u') undo();
     else if (k === 'r') restart();
     else if (k === 'h') hint();
+    else if (k === 'g') G.grid = !G.grid;          // level-design overlay
     else if (k === 'arrowright') load(G.li + 1);
     else if (k === 'arrowleft') load(G.li - 1);
   });
@@ -234,6 +235,22 @@
     const g = ctx.createRadialGradient(C.W / 2, C.H * 0.35, 60, C.W / 2, C.H * 0.45, C.H * 0.75);
     g.addColorStop(0, COL.bg0); g.addColorStop(1, COL.bg1);
     ctx.fillStyle = g; ctx.fillRect(0, 0, C.W, C.H);
+  }
+
+  // Level-design overlay: the 30 px grid the levels are laid out on.
+  function drawGrid() {
+    const u = C.U;
+    ctx.lineWidth = 1; ctx.font = '600 8px ui-sans-serif, system-ui, sans-serif'; ctx.textBaseline = 'top';
+    for (let i = 0; i * u <= C.W; i++) {
+      ctx.strokeStyle = i % 2 ? 'rgba(120,200,255,.10)' : 'rgba(120,200,255,.24)';
+      ctx.beginPath(); ctx.moveTo(i * u, 0); ctx.lineTo(i * u, C.H); ctx.stroke();
+      if (i % 2 === 0) { ctx.fillStyle = 'rgba(160,215,255,.8)'; ctx.textAlign = 'center'; ctx.fillText(String(i), i * u, 3); }
+    }
+    for (let j = 0; j * u <= C.H; j++) {
+      ctx.strokeStyle = j % 2 ? 'rgba(120,200,255,.10)' : 'rgba(120,200,255,.24)';
+      ctx.beginPath(); ctx.moveTo(0, j * u); ctx.lineTo(C.W, j * u); ctx.stroke();
+      if (j % 2 === 0 && j) { ctx.fillStyle = 'rgba(160,215,255,.8)'; ctx.textAlign = 'left'; ctx.fillText(String(j), 3, j * u + 2); }
+    }
   }
 
   function drawZones(level) {
@@ -337,7 +354,7 @@
     const t = sim.tray, y = t.top + 24;
     ctx.strokeStyle = 'rgba(255,255,255,.22)'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     for (let k = 0; k < 3; k++) {
-      const xl = t.left - C.LEDGE + 16 + k * 14, xr = t.right + C.LEDGE - 16 - k * 14;
+      const xl = t.left - 44 + k * 13, xr = t.right + 44 - k * 13;
       ctx.beginPath(); ctx.moveTo(xl, y - 5); ctx.lineTo(xl + 5, y); ctx.lineTo(xl, y + 5); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(xr, y - 5); ctx.lineTo(xr - 5, y); ctx.lineTo(xr, y + 5); ctx.stroke();
     }
@@ -669,6 +686,7 @@
       else if (c.type === 'rotor') drawRotor(c, now);
       else if (c.type === 'wbtn') drawWheelButton(c, now);
     }
+    if (G.grid) drawGrid();
     drawParticles(now, dt);
   }
 
@@ -692,6 +710,7 @@
 
   const start = parseInt((location.hash || '').slice(1), 10);
   resize();
+  if (/grid/.test(location.hash)) G.grid = true;
   load(start >= 1 && start <= LEVELS.length ? start - 1 : 0);
   requestAnimationFrame(frame);
 })();

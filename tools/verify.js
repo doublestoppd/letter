@@ -10,10 +10,16 @@
 //   6. pulling everything in naive orders does NOT solve the level
 //   6b. waiting for rest before each move solves the level whatever instant
 //      the first move is made at (20 phases)
+//   8. nothing uses engine-dependent maths (see the poisoned Math functions)
 //   7. every hand-listed wrong sequence (level.wrong) fails, and fails the
 //      same way twice; letter-driven parts (plates, triggers, seesaws) are
 //      part of the fingerprint, so 2 and 3 cover them too
-const { Sim, C } = require('../src/sim.js');
+// Functions whose last bit may differ between JavaScript engines are off
+// limits to the simulation and the level builder: poison them, so any use
+// fails the run. (+ - * / and Math.sqrt are exactly specified.)
+['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh', 'exp', 'expm1', 'log', 'log2', 'log10',
+  'log1p', 'pow', 'cbrt', 'hypot', 'random'].forEach((f) => { Math[f] = () => { throw new Error('Math.' + f + ' used by the simulation'); }; });
+const { Sim, C, sin, cos } = require('../src/sim.js');
 const levels = require('../src/levels.js');
 
 let failed = 0;
@@ -27,7 +33,7 @@ function play(level, ids, wait) {
   let ok = true, vmax = 0, rejected = 0;
   const guard = () => {
     for (const t of sim.tiles) {
-      const p = t.body.position, v = Math.hypot(t.body.velocity.x, t.body.velocity.y);
+      const p = t.body.position, v = sim.speedOf(t);
       vmax = Math.max(vmax, v);
       if (p.x < 0 || p.x > C.W || p.y < 0 || p.y > C.H) ok = false;
     }
@@ -52,7 +58,7 @@ levels.forEach((level, li) => {
   check(a.rejected === 0, 'a solution move was not available when its turn came');
   check(a.inBounds, 'a tile left the board');
   check(a.vmax <= C.VMAX + 1e-6, 'speed cap exceeded: ' + a.vmax.toFixed(2));
-  check(a.sim.tiles.every((t) => Math.abs(Math.sin(t.body.angle)) < 0.02 && Math.cos(t.body.angle) > 0), 'a ball did not end upright');
+  check(a.sim.tiles.every((t) => Math.abs(sin(t.body.angle)) < 0.02 && cos(t.body.angle) > 0), 'a ball did not end upright');
   console.log(`    solution -> ${a.status.spelled}, ${a.sim.tick} ticks`);
 
   const b = play(level, sol);

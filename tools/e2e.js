@@ -63,7 +63,7 @@ const path = require('path');
   await p.evaluate(() => window.__game.load(6)); await p.waitForTimeout(600);
   await tap('G');
   ok(await hist() === 0, 'plate-driven gate cannot be moved by touch');
-  await tapAt(405, 560);
+  await tapAt(390, 560);
   ok(await hist() === 1, 'lift responds to a touch on its column');
   await settle();
   ok(await p.evaluate(() => window.__game.G.sim.byId.plate.pressed && window.__game.G.sim.byId.G.open), 'ball carried up by the lift holds the plate and opens the remote gate');

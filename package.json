@@ -2,12 +2,9 @@
   "name": "letterworks",
   "version": "0.1.0",
   "private": true,
-  "description": "Physics-based mechanical word puzzle prototype",
+  "description": "Physics-based mechanical word puzzle",
   "scripts": {
     "build": "node tools/build.js",
     "verify": "node tools/verify.js"
-  },
-  "devDependencies": {
-    "matter-js": "0.20.0"
   }
 }
