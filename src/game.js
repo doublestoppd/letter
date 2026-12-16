@@ -18,6 +18,8 @@
     ivoryA: '#fbf5e6', ivoryB: '#e7dcc3', ivoryEdge: '#bdb193', glyph: '#2a2723',
     amber: '#f5a524', amberHi: '#ffd27a', amberLo: '#a86a08',
     green: '#7ed492', red: '#e8776b',
+    // parts the letters move (never the player): cool steel-teal
+    auto: '#62b6c6', autoHi: '#a9e3ee', autoLo: '#2f6f7d',
   };
 
   const G = {
@@ -144,6 +146,14 @@
     const lx = dx * Math.cos(a) + dy * Math.sin(a), ly = -dx * Math.sin(a) + dy * Math.cos(a);
     const ex = Math.max(Math.abs(lx) - c.w / 2, 0), ey = Math.max(Math.abs(ly) - c.h / 2, 0);
     let d = Math.hypot(ex, ey);
+    if (c.type === 'wbtn') return Math.hypot(dx, dy) - 17;
+    if (c.type === 'gate' && c.shapes.length > 1) {
+      // a lift can be tapped anywhere on its deck or its column
+      for (const q of c.shapes) {
+        const qx = Math.max(Math.abs(p.x - c.x - q.dx) - q.w / 2, 0), qy = Math.max(Math.abs(p.y - c.y - q.dy) - q.h / 2, 0);
+        d = Math.min(d, Math.hypot(qx, qy));
+      }
+    }
     if (c.type === 'pin') { const k = knobPos(c); d = Math.min(d, Math.hypot(p.x - k.x, p.y - k.y) - 8); }
     if (c.type === 'rotor') d = Math.min(d, Math.hypot(p.x - c.px, p.y - c.py) - 8);
     return d;
@@ -357,7 +367,140 @@
     ctx.beginPath(); ctx.arc(p.x, p.y, 12 + k * 22, 0, Math.PI * 2); ctx.stroke();
   }
 
+  function autoFill(y0, y1) {
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, COL.autoHi); g.addColorStop(0.45, COL.auto); g.addColorStop(1, COL.autoLo);
+    return g;
+  }
+
+  // Counterweighted arm: drawn from the live rigid body.
+  function drawSeesaw(c) {
+    const b = c.body, [a0, a1] = c.arm, wt = c.weight;
+    ctx.save();
+    ctx.translate(c.px, c.py); ctx.rotate(b.angle);
+    ctx.fillStyle = 'rgba(0,0,0,.3)';
+    rr(a0 + 2, -c.th / 2 + 4, a1 - a0, c.th, 4); ctx.fill();
+    ctx.fillStyle = autoFill(-c.th / 2, c.th / 2);
+    rr(a0, -c.th / 2, a1 - a0, c.th, 4); ctx.fill();
+    // counterweight block
+    const wy = (wt.dy || 0) - wt.h / 2;
+    ctx.fillStyle = '#2b3036'; rr(wt.at - wt.w / 2, wy, wt.w, wt.h, 5); ctx.fill();
+    ctx.strokeStyle = COL.auto; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = 'rgba(98,182,198,.55)'; ctx.lineWidth = 1.5;
+    for (let k = -1; k <= 1; k++) { ctx.beginPath(); ctx.moveTo(wt.at - 8, wy + wt.h / 2 + k * 6); ctx.lineTo(wt.at + 8, wy + wt.h / 2 + k * 6); ctx.stroke(); }
+    ctx.restore();
+    ctx.fillStyle = '#23262b'; ctx.beginPath(); ctx.arc(c.px, c.py, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.auto; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = COL.autoHi; ctx.beginPath(); ctx.arc(c.px, c.py, 2.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawWheel(c) {
+    ctx.save();
+    ctx.translate(c.x, c.y); ctx.rotate(c.body.angle);
+    ctx.shadowColor = 'rgba(245,165,36,.3)'; ctx.shadowBlur = 8;
+    for (let k = 0; k < 4; k++) {
+      ctx.save(); ctx.rotate(Math.PI / 4 + k * Math.PI / 2);
+      ctx.fillStyle = amberFill(-4, 4);
+      rr(0, -4, c.r, 8, 3); ctx.fill();
+      ctx.restore();
+    }
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#23262b'; ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.amber; ctx.lineWidth = 3; ctx.stroke();
+    // index mark so a quarter turn can be read at a glance
+    ctx.fillStyle = COL.amberHi; ctx.beginPath(); ctx.arc(0, -5, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWheelButton(c, now) {
+    const g = glow(c, now);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.shadowColor = 'rgba(245,165,36,' + g + ')'; ctx.shadowBlur = 6 + g * 14;
+    ctx.fillStyle = '#23262b'; ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.amber; ctx.lineWidth = 3; ctx.stroke();
+    ctx.shadowBlur = 0;
+    // curved arrow showing the turn direction
+    ctx.scale(c.dir, 1);
+    ctx.strokeStyle = COL.amberHi; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 1, 7, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
+    ctx.fillStyle = COL.amberHi;
+    ctx.beginPath(); ctx.moveTo(9.5, 3.5); ctx.lineTo(3.2, -0.8); ctx.lineTo(10, -4.5); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    drawHintRing(c, now);
+  }
+
+  // Pressure plate / tripwire and the wire to whatever it drives.
+  function drawPlate(sim, c, now) {
+    const on = c.mode === 'hold' ? c.pressed : c.fired;
+    const [x0, y0, x1, y1] = c.seg, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const col = on ? COL.autoHi : COL.auto;
+    c.targets.forEach((id) => {
+      const t = sim.byId[id];
+      if (t.type === 'pin' && t.removed && sim.tick - t.removedTick > C.PIN_TICKS) return;
+      const tp = t.type === 'pin' ? knobPos(t) : t;
+      ctx.strokeStyle = on ? 'rgba(169,227,238,.75)' : 'rgba(98,182,198,.4)'; ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 5]); ctx.lineDashOffset = on && !reduceMotion ? -now / 40 : 0;
+      ctx.beginPath(); ctx.moveTo(mx, my + 6); ctx.lineTo(mx, my + 14); ctx.lineTo(tp.x, my + 14 > tp.y ? tp.y : my + 14); ctx.lineTo(tp.x, tp.y);
+      ctx.stroke(); ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    });
+    ctx.save();
+    ctx.shadowColor = on ? 'rgba(169,227,238,.9)' : 'rgba(98,182,198,.35)'; ctx.shadowBlur = on ? 12 : 5;
+    ctx.strokeStyle = col; ctx.lineWidth = on ? 3 : 4.5; ctx.lineCap = 'round';
+    const lift = on ? 0 : -2.5;                    // sits proud until weighted
+    ctx.beginPath(); ctx.moveTo(x0, y0 + lift); ctx.lineTo(x1, y1 + lift); ctx.stroke();
+    ctx.restore();
+  }
+
+  // The rod joining mechanically linked gates.
+  function drawLinks(sim) {
+    const groups = {};
+    for (const c of sim.comps) if (c.type === 'gate' && c.group) (groups[c.group] = groups[c.group] || []).push(c);
+    Object.values(groups).forEach((gs) => {
+      const top = Math.min(...gs.map((c) => Math.min(c.y0, c.y0 + c.slide[1]) - c.h / 2)) - 12;
+      ctx.strokeStyle = 'rgba(245,165,36,.6)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      gs.forEach((c) => { ctx.moveTo(c.x, c.y - c.h / 2); ctx.lineTo(c.x, top); });
+      ctx.moveTo(Math.min(...gs.map((c) => c.x)), top); ctx.lineTo(Math.max(...gs.map((c) => c.x)), top);
+      ctx.stroke();
+      ctx.fillStyle = COL.amber;
+      gs.forEach((c) => { ctx.beginPath(); ctx.arc(c.x, top, 3, 0, Math.PI * 2); ctx.fill(); });
+    });
+  }
+
+  function drawLift(c, now) {
+    const g = glow(c, now);
+    const ex = c.x0 + c.slide[0], ey = c.y0 + c.slide[1];
+    ctx.strokeStyle = 'rgba(245,165,36,.28)'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
+    ctx.beginPath(); ctx.moveTo(c.x0, c.y0); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    c.shapes.slice(1).forEach((q) => {             // the column under the deck
+      ctx.fillStyle = '#2b2a26'; rr(q.dx - q.w / 2, q.dy - q.h / 2, q.w, q.h, 4); ctx.fill();
+      ctx.strokeStyle = 'rgba(245,165,36,.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.save(); ctx.clip();
+      ctx.strokeStyle = 'rgba(245,165,36,.16)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let y = q.dy - q.h / 2 - q.w; y < q.dy + q.h / 2; y += 12) { ctx.moveTo(q.dx - q.w / 2, y + q.w); ctx.lineTo(q.dx + q.w / 2, y); }
+      ctx.stroke(); ctx.restore();
+    });
+    // up/down chevron on the column
+    const q = c.shapes[1];
+    if (q) {
+      const cy = Math.min(q.dy, q.dy - q.h / 2 + 26), up = !c.open;
+      ctx.strokeStyle = COL.amberHi; ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      if (q.h > 30) { ctx.beginPath(); ctx.moveTo(q.dx - 7, cy + (up ? 4 : -4)); ctx.lineTo(q.dx, cy + (up ? -4 : 4)); ctx.lineTo(q.dx + 7, cy + (up ? 4 : -4)); ctx.stroke(); }
+    }
+    ctx.rotate(c.a);
+    ctx.shadowColor = 'rgba(245,165,36,' + g + ')'; ctx.shadowBlur = 6 + g * 14;
+    ctx.fillStyle = amberFill(-c.h / 2, c.h / 2);
+    rr(-c.w / 2, -c.h / 2, c.w, c.h, 3); ctx.fill();
+    ctx.restore();
+    drawHintRing(c, now);
+  }
+
   function drawPin(sim, c, now) {
+    if (c.locked) return drawLockedPin(sim, c);
     let slide = 0, alpha = 1;
     if (c.removed) {
       const k = (sim.tick - c.removedTick) / C.PIN_TICKS;
@@ -382,7 +525,36 @@
     if (!c.removed) drawHintRing(c, now);
   }
 
+  // A pin only a letter can pull (through a tripwire).
+  function drawLockedPin(sim, c) {
+    let slide = 0, alpha = 1;
+    if (c.removed) {
+      const k = (sim.tick - c.removedTick) / C.PIN_TICKS;
+      if (k >= 1) return;
+      slide = k * (c.horiz ? c.w : c.h) * 0.9; alpha = 1 - k;
+    }
+    const dir = { l: [-1, 0], r: [1, 0], u: [0, -1], d: [0, 1] }[c.knob];
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(dir[0] * slide, dir[1] * slide);
+    ctx.fillStyle = autoFill(c.y - c.h / 2, c.y + c.h / 2);
+    rr(c.x - c.w / 2, c.y - c.h / 2, c.w, c.h, 3.5); ctx.fill();
+    const k = knobPos(c);
+    ctx.fillStyle = '#23262b'; rr(k.x - 7, k.y - 7, 14, 14, 3); ctx.fill();
+    ctx.strokeStyle = COL.auto; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.restore();
+  }
+
   function drawGate(c, now) {
+    if (c.look === 'lift') return drawLift(c, now);
+    if (!c.ctrl) {
+      // driven by a pressure plate, not by the player
+      const ex = c.x0 + c.slide[0], ey = c.y0 + c.slide[1];
+      ctx.strokeStyle = 'rgba(98,182,198,.3)'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
+      ctx.beginPath(); ctx.moveTo(c.x0, c.y0); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
+      withBox(c, () => { ctx.fillStyle = autoFill(-c.h / 2, c.h / 2); boxPath(c, 0, 3); ctx.fill(); });
+      return;
+    }
     const g = glow(c, now);
     // guide track showing the gate's travel
     const ex = c.x0 + c.slide[0], ey = c.y0 + c.slide[1];
@@ -485,12 +657,17 @@
     drawWalls(sim);
     drawTray(sim, now);
     drawTrayMarks(sim);
+    for (const c of sim.plates) drawPlate(sim, c, now);
+    drawLinks(sim);
     for (const c of sim.comps) if (c.type === 'gate') drawGate(c, now);
+    for (const c of sim.seesaws) drawSeesaw(c);
     for (const t of sim.tiles) drawTile(t, now);
     drawLids(sim);
+    for (const c of sim.wheels) drawWheel(c);
     for (const c of sim.comps) {
       if (c.type === 'pin') drawPin(sim, c, now);
       else if (c.type === 'rotor') drawRotor(c, now);
+      else if (c.type === 'wbtn') drawWheelButton(c, now);
     }
     drawParticles(now, dt);
   }

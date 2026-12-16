@@ -51,6 +51,22 @@ const path = require('path');
     await p.click('#panel-btns button.primary');
     await p.waitForTimeout(200);
   }
+  // letter-driven parts ignore the player's finger; a lift answers anywhere on its column
+  const hist = () => p.evaluate(() => window.__game.G.sim.history.length);
+  const tapAt = async (x, y) => {
+    const r = await p.evaluate(() => { const b = document.getElementById('c').getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height }; });
+    await p.touchscreen.tap(r.l + x * r.w / 540, r.t + y * r.h / 900);
+  };
+  await p.evaluate(() => window.__game.load(8)); await p.waitForTimeout(600);
+  await tap('pI'); await tap('pH');
+  ok(await hist() === 0, 'locked pins cannot be pulled by touch');
+  await p.evaluate(() => window.__game.load(6)); await p.waitForTimeout(600);
+  await tap('G');
+  ok(await hist() === 0, 'plate-driven gate cannot be moved by touch');
+  await tapAt(405, 560);
+  ok(await hist() === 1, 'lift responds to a touch on its column');
+  await settle();
+  ok(await p.evaluate(() => window.__game.G.sim.byId.plate.pressed && window.__game.G.sim.byId.G.open), 'ball carried up by the lift holds the plate and opens the remote gate');
   // a wrong finish shows the fail panel
   await p.evaluate(() => window.__game.load(0));
   for (const id of ['pA', 'pT', 'pC']) { await tap(id); await settle(); }

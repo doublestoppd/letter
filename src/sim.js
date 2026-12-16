@@ -14,7 +14,19 @@
   else root.LetterSim = factory(root.Matter);
 })(typeof self !== 'undefined' ? self : this, function (Matter) {
   'use strict';
-  const { Engine, Bodies, Body, Composite, Common } = Matter;
+  const { Engine, Bodies, Body, Composite, Constraint, Common } = Matter;
+
+  // Ball-on-ball contact is frictionless. Two touching balls rolling the same
+  // way turn against each other at the contact point, and with friction there
+  // a queue of balls locks up like meshed gears.
+  if (!Matter.Pair._letterworks) {
+    const update = Matter.Pair.update;
+    Matter.Pair.update = function (pair, collision, timestamp) {
+      update(pair, collision, timestamp);
+      if (pair.bodyA.label === 'ball' && pair.bodyB.label === 'ball') pair.friction = 0;
+    };
+    Matter.Pair._letterworks = true;
+  }
 
   const C = {
     W: 540, H: 900,
@@ -25,10 +37,11 @@
     ROW_TOP: 800,
     LEDGE: 64, LEDGE_DROP: 12,
     SUB: 2,            // physics substeps per 1/60 s tick
+    TRAY_VX: 2.2,      // sideways speed limit inside the tray (same units as body velocity)
     VMAX: 11,          // tile speed cap (px per tick) – keeps tiles from tunnelling
     SETTLE_TICKS: 24,
     IDLE_LIMIT: 60 * 45, // freeze the clock if nothing was touched for 45 s
-    GATE_TICKS: 16, ROTOR_TICKS: 20, PIN_TICKS: 10,
+    GATE_TICKS: 16, ROTOR_TICKS: 20, PIN_TICKS: 10, WHEEL_TICKS: 44,
   };
 
   // ---- geometry helpers (shared with level definitions) -------------------
@@ -46,6 +59,24 @@
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
     const nx = -Math.sin(a), ny = Math.cos(a);
     return { x: (x1 + x2) / 2 + nx * t / 2, y: (y1 + y2) / 2 + ny * t / 2, w: len, h: t, a };
+  }
+
+  /**
+   * Circular housing of inner radius r made of straight segments. `gaps` is a
+   * list of [fromDeg, toDeg] openings (0 = east, 90 = down, 270 = up).
+   */
+  function ring(cx, cy, r, gaps, t) {
+    t = t || 10;
+    const n = 36, out = [], inGap = (d) => (gaps || []).some(([a, b]) => {
+      const x = ((d - a) % 360 + 360) % 360; return x <= ((b - a) % 360 + 360) % 360;
+    });
+    for (let i = 0; i < n; i++) {
+      const d = (i + 0.5) * 360 / n;
+      if (inGap(d)) continue;
+      const a = d * Math.PI / 180, rc = r + t / 2;
+      out.push({ x: cx + Math.cos(a) * rc, y: cy + Math.sin(a) * rc, w: t, h: 2 * (r + t) * Math.tan(Math.PI / n) + 1, a });
+    }
+    return out;
   }
 
   /** Layout of the destination tray for an N-letter word. */
@@ -125,16 +156,26 @@
       const w = horiz ? p.len : 8, h = horiz ? 8 : p.len;
       addComp({
         type: 'pin', id: p.id, x: p.x, y: p.y, w, h, a: 0, horiz, knob: p.knob || (horiz ? 'r' : 'u'),
-        removed: false, removedTick: -1,
+        removed: false, removedTick: -1, locked: !!p.locked,
         body: Bodies.rectangle(p.x, p.y, w, h, stat),
       });
     });
 
     (level.gates || []).forEach((g) => {
+      // A gate is a bar that slides between two positions. Variants:
+      //   ctrl:false  not tappable - driven by a pressure plate or trigger
+      //   group       mechanically linked: one tap moves every gate in the group
+      //   parts       extra rigid pieces that travel with it (a lift's tilted deck)
+      //   ticks       travel time (lifts move slowly enough to carry a ball)
+      const shapes = [{ dx: 0, dy: 0, w: g.w, h: g.h, a: g.a || 0 }].concat(g.parts || []);
+      const mk = (q) => Bodies.rectangle(g.x + q.dx, g.y + q.dy, q.w, q.h, Object.assign({ angle: q.a || 0 }, stat));
+      const body = shapes.length === 1 ? mk(shapes[0]) : Body.create(Object.assign({ parts: shapes.map(mk) }, stat));
       const c = {
         type: 'gate', id: g.id, x0: g.x, y0: g.y, w: g.w, h: g.h, a: g.a || 0,
-        slide: g.slide, open: !!g.open, p: g.open ? 1 : 0,
-        body: Bodies.rectangle(g.x, g.y, g.w, g.h, Object.assign({ angle: g.a || 0 }, stat)),
+        slide: g.slide, open: !!g.open, base: !!g.open, p: g.open ? 1 : 0,
+        ctrl: g.ctrl !== false, group: g.group || null, look: g.look || 'gate', shapes,
+        ticks: g.ticks || C.GATE_TICKS, off: { x: body.position.x - g.x, y: body.position.y - g.y },
+        body,
       };
       placeGate(c, false);
       addComp(c);
@@ -153,9 +194,60 @@
       addComp(c);
     });
 
+    // Counterweighted seesaws: a real dynamic bar on a hinge. `arm` gives the
+    // bar's extent either side of the pivot, `weight` the counterweight block.
+    // The hinge has end stops at `min`/`max` degrees.
+    this.seesaws = (level.seesaws || []).map((q) => {
+      const [px, py] = q.pivot, [a0, a1] = q.arm, th = q.thick || 10, wt = q.weight;
+      const bar = Bodies.rectangle(px + (a0 + a1) / 2, py, a1 - a0, th, { density: 0.001 });
+      const blk = Bodies.rectangle(px + wt.at, py + (wt.dy || 0), wt.w, wt.h, { density: wt.density });
+      const body = Body.create({ parts: [bar, blk], friction: 0.6, frictionStatic: 0.5, frictionAir: 0.04, restitution: 0 });
+      const local = { x: px - body.position.x, y: py - body.position.y };
+      const c = {
+        type: 'seesaw', id: q.id, px, py, arm: q.arm, th, weight: wt, local, body,
+        min: q.min * Math.PI / 180, max: q.max * Math.PI / 180,
+      };
+      // resting stop under the counterweight end (the closed position)
+      addWall(R(px + wt.at - 8, py + (wt.dy || 0) + wt.h / 2, 16, 8), 'wall');
+      c.max += 0.03;                            // the hinge's own stop sits just beyond it
+      c.joint = Constraint.create({ pointA: { x: px, y: py }, bodyB: body, pointB: { x: local.x, y: local.y }, length: 0, stiffness: 1 });
+      Composite.add(world, [body, c.joint]);
+      this.byId[c.id] = c;
+      return c;
+    });
+
+    // Wheels: four paddles turning inside a housing (built from level walls).
+    // Each tap of one of its two buttons indexes it a quarter turn.
+    this.wheels = (level.wheels || []).map((q) => {
+      const parts = [Bodies.circle(q.x, q.y, 9, stat)];
+      for (let k = 0; k < 4; k++) {
+        const a = Math.PI / 4 + k * Math.PI / 2;
+        parts.push(Bodies.rectangle(q.x + Math.cos(a) * q.r / 2, q.y + Math.sin(a) * q.r / 2, q.r, 8, Object.assign({ angle: a }, stat)));
+      }
+      const body = Body.create(Object.assign({ parts }, stat));
+      const c = { type: 'wheel', id: q.id, x: q.x, y: q.y, r: q.r, body, steps: 0, a: 0 };
+      Composite.add(world, body);
+      this.byId[c.id] = c;
+      [['<', -1], ['>', 1]].forEach(([suffix, dir]) => {
+        const btn = { type: 'wbtn', id: q.id + suffix, wheel: c, dir, x: q.x + dir * (q.r + 34), y: q.y + (q.by || 0), w: 30, h: 30, a: 0 };
+        this.comps.push(btn); this.byId[btn.id] = btn;
+      });
+      return c;
+    });
+
+    // Pressure plates / triggers: a zone that senses a ball resting on (or
+    // crossing) it. mode 'hold' keeps its targets switched while weighted;
+    // mode 'latch' fires its targets once, the first time a ball arrives.
+    this.plates = (level.plates || []).map((q) => {
+      const c = { type: 'plate', id: q.id, seg: q.seg, zone: q.zone, targets: q.targets, mode: q.mode || 'hold', pressed: false, fired: false, firedTick: -1 };
+      this.byId[c.id] = c;
+      return c;
+    });
+
     this.tiles = (level.tiles || []).map((t, i) => {
       // letter balls: 48-sided discs that roll, spin and stack for real
       const body = Bodies.polygon(t.x, t.y, 48, C.TILE / 2, {
+        label: 'ball',
         friction: C.BALL_FRICTION, frictionStatic: 0.5, frictionAir: 0,
         restitution: 0, density: 0.002, slop: 0.04,
       });
@@ -170,12 +262,13 @@
   function gatePos(c) {
     return { x: c.x0 + c.slide[0] * c.p, y: c.y0 + c.slide[1] * c.p };
   }
+  function bodyPos(c, pos) { return { x: pos.x + c.off.x, y: pos.y + c.off.y }; }
   function placeGate(c, moving) {
     const b = c.body, old = { x: b.position.x, y: b.position.y };
-    const pos = gatePos(c);
-    Body.setPosition(b, pos);
-    b.positionPrev.x = moving ? old.x : pos.x;
-    b.positionPrev.y = moving ? old.y : pos.y;
+    const pos = gatePos(c), bp = bodyPos(c, pos);
+    Body.setPosition(b, bp);
+    b.positionPrev.x = moving ? old.x : bp.x;
+    b.positionPrev.y = moving ? old.y : bp.y;
     c.x = pos.x; c.y = pos.y;
   }
   function rotorAngle(c) {
@@ -198,34 +291,91 @@
 
   Sim.prototype.canAct = function (id) {
     const c = this.byId[id];
-    return !!c && !(c.type === 'pin' && c.removed);
+    if (!c) return false;
+    if (c.type === 'pin') return !c.removed && !c.locked;
+    if (c.type === 'gate') return c.ctrl;
+    return c.type === 'rotor' || c.type === 'wbtn';
+  };
+
+  /** Operate a component (used by both the player and by triggers). */
+  Sim.prototype._operate = function (c) {
+    if (c.type === 'pin') {
+      if (c.removed) return;
+      c.removed = true; c.removedTick = this.tick;
+      Composite.remove(this.world, c.body);
+    } else if (c.type === 'gate') {
+      // linked gates move together
+      const set = c.group ? this.comps.filter((o) => o.type === 'gate' && o.group === c.group) : [c];
+      set.forEach((o) => { o.open = !o.open; });
+    } else if (c.type === 'rotor') {
+      c.state = c.state ? 0 : 1;
+    } else if (c.type === 'wbtn') {
+      c.wheel.steps += c.dir;
+    }
+    this.calm = 0; this.settled = false; this.frozen = false;
   };
 
   /** Apply a player action right now. Returns false if it is not possible. */
   Sim.prototype.act = function (id) {
-    const c = this.byId[id];
     if (!this.canAct(id)) return false;
-    if (c.type === 'pin') {
-      c.removed = true; c.removedTick = this.tick;
-      Composite.remove(this.world, c.body);
-    } else if (c.type === 'gate') {
-      c.open = !c.open;
-    } else if (c.type === 'rotor') {
-      c.state = c.state ? 0 : 1;
-    }
+    this._operate(this.byId[id]);
     this.history.push({ tick: this.tick, id });
     this.lastActTick = this.tick;
-    this.calm = 0; this.settled = false; this.frozen = false;
     return true;
+  };
+
+  /** Let the balls drive the machine: plates, triggers. */
+  Sim.prototype._sense = function () {
+    for (const pl of this.plates) {
+      const [x0, y0, x1, y1] = pl.zone;
+      let on = false;
+      for (const t of this.tiles) {
+        const p = t.body.position;
+        if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) { on = true; break; }
+      }
+      if (on !== pl.pressed) { pl.pressed = on; this.calm = 0; }
+      if (pl.mode === 'hold') {
+        for (const id of pl.targets) { const g = this.byId[id]; g.open = g.base ? !on : on; }
+      } else if (on && !pl.fired) {
+        pl.fired = true; pl.firedTick = this.tick;
+        for (const id of pl.targets) this._operate(this.byId[id]);
+      }
+    }
+  };
+
+  Sim.prototype._hinges = function () {
+    let moving = false;
+    for (const c of this.seesaws) {
+      const b = c.body;
+      if (b.angle < c.min) { Body.setAngle(b, c.min); if (Body.getAngularVelocity(b) < 0) Body.setAngularVelocity(b, 0); }
+      if (b.angle > c.max) { Body.setAngle(b, c.max); if (Body.getAngularVelocity(b) > 0) Body.setAngularVelocity(b, 0); }
+      // keep the hinge pin exactly in place
+      const cs = Math.cos(b.angle), sn = Math.sin(b.angle);
+      const tx = c.px - (c.local.x * cs - c.local.y * sn), ty = c.py - (c.local.x * sn + c.local.y * cs);
+      Body.setPosition(b, { x: tx, y: ty });
+      // judged on net travel: an arm resting on its stop still twitches
+      if (c.lastA === undefined) c.lastA = b.angle;
+      if (Math.abs(b.angle - c.lastA) > 0.004) { c.lastA = b.angle; moving = true; }
+    }
+    return moving;
   };
 
   Sim.prototype._mechanisms = function () {
     let moving = false;
+    for (const w of this.wheels) {
+      const target = w.steps * Math.PI / 2;
+      if (w.a !== target) {
+        const d = Math.PI / 2 / (C.WHEEL_TICKS * C.SUB), old = w.body.angle;
+        w.a = target > w.a ? Math.min(target, w.a + d) : Math.max(target, w.a - d);
+        Body.setAngle(w.body, w.a); w.body.anglePrev = old;
+        w.wasMoving = true; moving = true;
+      } else if (w.wasMoving) { w.body.anglePrev = w.body.angle; w.wasMoving = false; }
+    }
     for (const c of this.comps) {
       if (c.type === 'gate') {
         const target = c.open ? 1 : 0;
         if (c.p !== target) {
-          const d = 1 / (C.GATE_TICKS * C.SUB);
+          const d = 1 / (c.ticks * C.SUB);
           c.p = target > c.p ? Math.min(1, c.p + d) : Math.max(0, c.p - d);
           placeGate(c, true); c.wasMoving = true; moving = true;
         } else if (c.wasMoving) { placeGate(c, false); c.wasMoving = false; }
@@ -246,19 +396,31 @@
     if (this.settled || this.frozen) return false;
     let moving = false;
     for (let s = 0; s < C.SUB; s++) {
+      this._sense();
       if (this._mechanisms()) moving = true;
       Engine.update(this.engine, 1000 / 60 / C.SUB);
+      if (this._hinges()) moving = true;
       for (const t of this.tiles) {
         if (Body.getSpeed(t.body) > C.VMAX) Body.setSpeed(t.body, C.VMAX);
         if (t.seated) this._right(t);
+        else if (t.body.position.y > this.tray.ledgeY - 40 && Math.abs(t.body.velocity.x) > C.TRAY_VX) {
+          // the tray is felt-lined: a ball arriving at full tilt from a tall
+          // shaft is slowed to a roll so it cannot skip over an open cup
+          Body.setVelocity(t.body, { x: Math.sign(t.body.velocity.x) * C.TRAY_VX, y: t.body.velocity.y });
+        }
       }
     }
     this.tick++;
     let calm = !moving;
-    if (calm) {
+    {
       for (const t of this.tiles) {
-        if (Body.getSpeed(t.body) > 0.06 || Math.abs(Body.getAngularVelocity(t.body)) > 0.003) { calm = false; break; }
-        if (t.seated && Math.abs(wrap(t.body.angle)) > 0.012) { calm = false; break; }
+        // judged on net travel from an anchor point, so a ball that merely
+        // trembles against a sprung part still counts as at rest
+        const p = t.body.position, q = t.last || (t.last = { x: p.x, y: p.y, a: t.body.angle });
+        if (Math.hypot(p.x - q.x, p.y - q.y) > 0.8 || Math.abs(t.body.angle - q.a) > 0.4) {
+          q.x = p.x; q.y = p.y; q.a = t.body.angle; calm = false;
+        }
+        if (t.seated && Math.abs(wrap(t.body.angle)) > 0.012) calm = false;
       }
     }
     this.calm = calm ? this.calm + 1 : 0;
@@ -335,7 +497,9 @@
     return this.tick + '|' + this.tiles.map((t) =>
       [t.body.position.x, t.body.position.y, t.body.angle].join(',')).join(';') +
       '|' + this.slots.map((s) => s.lidTick).join(',') +
-      '|' + this.comps.map((c) => c.type === 'pin' ? +c.removed : c.p).join(',');
+      '|' + this.comps.map((c) => c.type === 'pin' ? +c.removed : c.p).join(',') +
+      '|' + this.seesaws.map((c) => c.body.angle).join(',') + '|' + this.wheels.map((w) => w.a).join(',') +
+      '|' + this.plates.map((q) => +q.pressed + '' + q.firedTick).join(',');
   };
 
   /**
@@ -353,5 +517,5 @@
     return sim;
   };
 
-  return { Sim, C, R, S, tray };
+  return { Sim, C, R, S, tray, ring };
 });

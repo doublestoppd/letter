@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#17191c">
 <title>Letterworks</title>
-<meta name="claude:search" content="Letterworks is a physics-based mechanical word puzzle game with five levels. The player pulls pins, tips rotating ramps, swings flaps and slides gates so that rolling letter balls drop into a row of cups in the right order to spell a word. Dark charcoal board, ivory letter balls, amber controls, portrait layout for phones. Also describable as a word scramble crossed with a pull-the-pin or contraption puzzle.">
+<meta name="claude:search" content="Letterworks is a physics-based mechanical word puzzle game with ten levels. The player pulls pins, tips rotating ramps, turns a storage wheel, runs a lift and slides gates, while the letters themselves trip wires, weigh down pressure plates and overload a counterweighted trapdoor, so that rolling letter balls drop into a row of cups in the right order to spell a word. Dark charcoal board, ivory letter balls, amber controls, portrait layout for phones. Also describable as a word scramble crossed with a pull-the-pin or contraption puzzle.">
 <style>
 :root {
   --bg: #17191c; --panel: #22252a; --line: #343941; --ink: #e9e4d8; --dim: #8d939c;
@@ -110,7 +110,19 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   else root.LetterSim = factory(root.Matter);
 })(typeof self !== 'undefined' ? self : this, function (Matter) {
   'use strict';
-  const { Engine, Bodies, Body, Composite, Common } = Matter;
+  const { Engine, Bodies, Body, Composite, Constraint, Common } = Matter;
+
+  // Ball-on-ball contact is frictionless. Two touching balls rolling the same
+  // way turn against each other at the contact point, and with friction there
+  // a queue of balls locks up like meshed gears.
+  if (!Matter.Pair._letterworks) {
+    const update = Matter.Pair.update;
+    Matter.Pair.update = function (pair, collision, timestamp) {
+      update(pair, collision, timestamp);
+      if (pair.bodyA.label === 'ball' && pair.bodyB.label === 'ball') pair.friction = 0;
+    };
+    Matter.Pair._letterworks = true;
+  }
 
   const C = {
     W: 540, H: 900,
@@ -121,10 +133,11 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     ROW_TOP: 800,
     LEDGE: 64, LEDGE_DROP: 12,
     SUB: 2,            // physics substeps per 1/60 s tick
+    TRAY_VX: 2.2,      // sideways speed limit inside the tray (same units as body velocity)
     VMAX: 11,          // tile speed cap (px per tick) – keeps tiles from tunnelling
     SETTLE_TICKS: 24,
     IDLE_LIMIT: 60 * 45, // freeze the clock if nothing was touched for 45 s
-    GATE_TICKS: 16, ROTOR_TICKS: 20, PIN_TICKS: 10,
+    GATE_TICKS: 16, ROTOR_TICKS: 20, PIN_TICKS: 10, WHEEL_TICKS: 44,
   };
 
   // ---- geometry helpers (shared with level definitions) -------------------
@@ -142,6 +155,24 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
     const nx = -Math.sin(a), ny = Math.cos(a);
     return { x: (x1 + x2) / 2 + nx * t / 2, y: (y1 + y2) / 2 + ny * t / 2, w: len, h: t, a };
+  }
+
+  /**
+   * Circular housing of inner radius r made of straight segments. `gaps` is a
+   * list of [fromDeg, toDeg] openings (0 = east, 90 = down, 270 = up).
+   */
+  function ring(cx, cy, r, gaps, t) {
+    t = t || 10;
+    const n = 36, out = [], inGap = (d) => (gaps || []).some(([a, b]) => {
+      const x = ((d - a) % 360 + 360) % 360; return x <= ((b - a) % 360 + 360) % 360;
+    });
+    for (let i = 0; i < n; i++) {
+      const d = (i + 0.5) * 360 / n;
+      if (inGap(d)) continue;
+      const a = d * Math.PI / 180, rc = r + t / 2;
+      out.push({ x: cx + Math.cos(a) * rc, y: cy + Math.sin(a) * rc, w: t, h: 2 * (r + t) * Math.tan(Math.PI / n) + 1, a });
+    }
+    return out;
   }
 
   /** Layout of the destination tray for an N-letter word. */
@@ -221,16 +252,26 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
       const w = horiz ? p.len : 8, h = horiz ? 8 : p.len;
       addComp({
         type: 'pin', id: p.id, x: p.x, y: p.y, w, h, a: 0, horiz, knob: p.knob || (horiz ? 'r' : 'u'),
-        removed: false, removedTick: -1,
+        removed: false, removedTick: -1, locked: !!p.locked,
         body: Bodies.rectangle(p.x, p.y, w, h, stat),
       });
     });
 
     (level.gates || []).forEach((g) => {
+      // A gate is a bar that slides between two positions. Variants:
+      //   ctrl:false  not tappable - driven by a pressure plate or trigger
+      //   group       mechanically linked: one tap moves every gate in the group
+      //   parts       extra rigid pieces that travel with it (a lift's tilted deck)
+      //   ticks       travel time (lifts move slowly enough to carry a ball)
+      const shapes = [{ dx: 0, dy: 0, w: g.w, h: g.h, a: g.a || 0 }].concat(g.parts || []);
+      const mk = (q) => Bodies.rectangle(g.x + q.dx, g.y + q.dy, q.w, q.h, Object.assign({ angle: q.a || 0 }, stat));
+      const body = shapes.length === 1 ? mk(shapes[0]) : Body.create(Object.assign({ parts: shapes.map(mk) }, stat));
       const c = {
         type: 'gate', id: g.id, x0: g.x, y0: g.y, w: g.w, h: g.h, a: g.a || 0,
-        slide: g.slide, open: !!g.open, p: g.open ? 1 : 0,
-        body: Bodies.rectangle(g.x, g.y, g.w, g.h, Object.assign({ angle: g.a || 0 }, stat)),
+        slide: g.slide, open: !!g.open, base: !!g.open, p: g.open ? 1 : 0,
+        ctrl: g.ctrl !== false, group: g.group || null, look: g.look || 'gate', shapes,
+        ticks: g.ticks || C.GATE_TICKS, off: { x: body.position.x - g.x, y: body.position.y - g.y },
+        body,
       };
       placeGate(c, false);
       addComp(c);
@@ -249,9 +290,60 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
       addComp(c);
     });
 
+    // Counterweighted seesaws: a real dynamic bar on a hinge. `arm` gives the
+    // bar's extent either side of the pivot, `weight` the counterweight block.
+    // The hinge has end stops at `min`/`max` degrees.
+    this.seesaws = (level.seesaws || []).map((q) => {
+      const [px, py] = q.pivot, [a0, a1] = q.arm, th = q.thick || 10, wt = q.weight;
+      const bar = Bodies.rectangle(px + (a0 + a1) / 2, py, a1 - a0, th, { density: 0.001 });
+      const blk = Bodies.rectangle(px + wt.at, py + (wt.dy || 0), wt.w, wt.h, { density: wt.density });
+      const body = Body.create({ parts: [bar, blk], friction: 0.6, frictionStatic: 0.5, frictionAir: 0.04, restitution: 0 });
+      const local = { x: px - body.position.x, y: py - body.position.y };
+      const c = {
+        type: 'seesaw', id: q.id, px, py, arm: q.arm, th, weight: wt, local, body,
+        min: q.min * Math.PI / 180, max: q.max * Math.PI / 180,
+      };
+      // resting stop under the counterweight end (the closed position)
+      addWall(R(px + wt.at - 8, py + (wt.dy || 0) + wt.h / 2, 16, 8), 'wall');
+      c.max += 0.03;                            // the hinge's own stop sits just beyond it
+      c.joint = Constraint.create({ pointA: { x: px, y: py }, bodyB: body, pointB: { x: local.x, y: local.y }, length: 0, stiffness: 1 });
+      Composite.add(world, [body, c.joint]);
+      this.byId[c.id] = c;
+      return c;
+    });
+
+    // Wheels: four paddles turning inside a housing (built from level walls).
+    // Each tap of one of its two buttons indexes it a quarter turn.
+    this.wheels = (level.wheels || []).map((q) => {
+      const parts = [Bodies.circle(q.x, q.y, 9, stat)];
+      for (let k = 0; k < 4; k++) {
+        const a = Math.PI / 4 + k * Math.PI / 2;
+        parts.push(Bodies.rectangle(q.x + Math.cos(a) * q.r / 2, q.y + Math.sin(a) * q.r / 2, q.r, 8, Object.assign({ angle: a }, stat)));
+      }
+      const body = Body.create(Object.assign({ parts }, stat));
+      const c = { type: 'wheel', id: q.id, x: q.x, y: q.y, r: q.r, body, steps: 0, a: 0 };
+      Composite.add(world, body);
+      this.byId[c.id] = c;
+      [['<', -1], ['>', 1]].forEach(([suffix, dir]) => {
+        const btn = { type: 'wbtn', id: q.id + suffix, wheel: c, dir, x: q.x + dir * (q.r + 34), y: q.y + (q.by || 0), w: 30, h: 30, a: 0 };
+        this.comps.push(btn); this.byId[btn.id] = btn;
+      });
+      return c;
+    });
+
+    // Pressure plates / triggers: a zone that senses a ball resting on (or
+    // crossing) it. mode 'hold' keeps its targets switched while weighted;
+    // mode 'latch' fires its targets once, the first time a ball arrives.
+    this.plates = (level.plates || []).map((q) => {
+      const c = { type: 'plate', id: q.id, seg: q.seg, zone: q.zone, targets: q.targets, mode: q.mode || 'hold', pressed: false, fired: false, firedTick: -1 };
+      this.byId[c.id] = c;
+      return c;
+    });
+
     this.tiles = (level.tiles || []).map((t, i) => {
       // letter balls: 48-sided discs that roll, spin and stack for real
       const body = Bodies.polygon(t.x, t.y, 48, C.TILE / 2, {
+        label: 'ball',
         friction: C.BALL_FRICTION, frictionStatic: 0.5, frictionAir: 0,
         restitution: 0, density: 0.002, slop: 0.04,
       });
@@ -266,12 +358,13 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   function gatePos(c) {
     return { x: c.x0 + c.slide[0] * c.p, y: c.y0 + c.slide[1] * c.p };
   }
+  function bodyPos(c, pos) { return { x: pos.x + c.off.x, y: pos.y + c.off.y }; }
   function placeGate(c, moving) {
     const b = c.body, old = { x: b.position.x, y: b.position.y };
-    const pos = gatePos(c);
-    Body.setPosition(b, pos);
-    b.positionPrev.x = moving ? old.x : pos.x;
-    b.positionPrev.y = moving ? old.y : pos.y;
+    const pos = gatePos(c), bp = bodyPos(c, pos);
+    Body.setPosition(b, bp);
+    b.positionPrev.x = moving ? old.x : bp.x;
+    b.positionPrev.y = moving ? old.y : bp.y;
     c.x = pos.x; c.y = pos.y;
   }
   function rotorAngle(c) {
@@ -294,34 +387,91 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
 
   Sim.prototype.canAct = function (id) {
     const c = this.byId[id];
-    return !!c && !(c.type === 'pin' && c.removed);
+    if (!c) return false;
+    if (c.type === 'pin') return !c.removed && !c.locked;
+    if (c.type === 'gate') return c.ctrl;
+    return c.type === 'rotor' || c.type === 'wbtn';
+  };
+
+  /** Operate a component (used by both the player and by triggers). */
+  Sim.prototype._operate = function (c) {
+    if (c.type === 'pin') {
+      if (c.removed) return;
+      c.removed = true; c.removedTick = this.tick;
+      Composite.remove(this.world, c.body);
+    } else if (c.type === 'gate') {
+      // linked gates move together
+      const set = c.group ? this.comps.filter((o) => o.type === 'gate' && o.group === c.group) : [c];
+      set.forEach((o) => { o.open = !o.open; });
+    } else if (c.type === 'rotor') {
+      c.state = c.state ? 0 : 1;
+    } else if (c.type === 'wbtn') {
+      c.wheel.steps += c.dir;
+    }
+    this.calm = 0; this.settled = false; this.frozen = false;
   };
 
   /** Apply a player action right now. Returns false if it is not possible. */
   Sim.prototype.act = function (id) {
-    const c = this.byId[id];
     if (!this.canAct(id)) return false;
-    if (c.type === 'pin') {
-      c.removed = true; c.removedTick = this.tick;
-      Composite.remove(this.world, c.body);
-    } else if (c.type === 'gate') {
-      c.open = !c.open;
-    } else if (c.type === 'rotor') {
-      c.state = c.state ? 0 : 1;
-    }
+    this._operate(this.byId[id]);
     this.history.push({ tick: this.tick, id });
     this.lastActTick = this.tick;
-    this.calm = 0; this.settled = false; this.frozen = false;
     return true;
+  };
+
+  /** Let the balls drive the machine: plates, triggers. */
+  Sim.prototype._sense = function () {
+    for (const pl of this.plates) {
+      const [x0, y0, x1, y1] = pl.zone;
+      let on = false;
+      for (const t of this.tiles) {
+        const p = t.body.position;
+        if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) { on = true; break; }
+      }
+      if (on !== pl.pressed) { pl.pressed = on; this.calm = 0; }
+      if (pl.mode === 'hold') {
+        for (const id of pl.targets) { const g = this.byId[id]; g.open = g.base ? !on : on; }
+      } else if (on && !pl.fired) {
+        pl.fired = true; pl.firedTick = this.tick;
+        for (const id of pl.targets) this._operate(this.byId[id]);
+      }
+    }
+  };
+
+  Sim.prototype._hinges = function () {
+    let moving = false;
+    for (const c of this.seesaws) {
+      const b = c.body;
+      if (b.angle < c.min) { Body.setAngle(b, c.min); if (Body.getAngularVelocity(b) < 0) Body.setAngularVelocity(b, 0); }
+      if (b.angle > c.max) { Body.setAngle(b, c.max); if (Body.getAngularVelocity(b) > 0) Body.setAngularVelocity(b, 0); }
+      // keep the hinge pin exactly in place
+      const cs = Math.cos(b.angle), sn = Math.sin(b.angle);
+      const tx = c.px - (c.local.x * cs - c.local.y * sn), ty = c.py - (c.local.x * sn + c.local.y * cs);
+      Body.setPosition(b, { x: tx, y: ty });
+      // judged on net travel: an arm resting on its stop still twitches
+      if (c.lastA === undefined) c.lastA = b.angle;
+      if (Math.abs(b.angle - c.lastA) > 0.004) { c.lastA = b.angle; moving = true; }
+    }
+    return moving;
   };
 
   Sim.prototype._mechanisms = function () {
     let moving = false;
+    for (const w of this.wheels) {
+      const target = w.steps * Math.PI / 2;
+      if (w.a !== target) {
+        const d = Math.PI / 2 / (C.WHEEL_TICKS * C.SUB), old = w.body.angle;
+        w.a = target > w.a ? Math.min(target, w.a + d) : Math.max(target, w.a - d);
+        Body.setAngle(w.body, w.a); w.body.anglePrev = old;
+        w.wasMoving = true; moving = true;
+      } else if (w.wasMoving) { w.body.anglePrev = w.body.angle; w.wasMoving = false; }
+    }
     for (const c of this.comps) {
       if (c.type === 'gate') {
         const target = c.open ? 1 : 0;
         if (c.p !== target) {
-          const d = 1 / (C.GATE_TICKS * C.SUB);
+          const d = 1 / (c.ticks * C.SUB);
           c.p = target > c.p ? Math.min(1, c.p + d) : Math.max(0, c.p - d);
           placeGate(c, true); c.wasMoving = true; moving = true;
         } else if (c.wasMoving) { placeGate(c, false); c.wasMoving = false; }
@@ -342,19 +492,31 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     if (this.settled || this.frozen) return false;
     let moving = false;
     for (let s = 0; s < C.SUB; s++) {
+      this._sense();
       if (this._mechanisms()) moving = true;
       Engine.update(this.engine, 1000 / 60 / C.SUB);
+      if (this._hinges()) moving = true;
       for (const t of this.tiles) {
         if (Body.getSpeed(t.body) > C.VMAX) Body.setSpeed(t.body, C.VMAX);
         if (t.seated) this._right(t);
+        else if (t.body.position.y > this.tray.ledgeY - 40 && Math.abs(t.body.velocity.x) > C.TRAY_VX) {
+          // the tray is felt-lined: a ball arriving at full tilt from a tall
+          // shaft is slowed to a roll so it cannot skip over an open cup
+          Body.setVelocity(t.body, { x: Math.sign(t.body.velocity.x) * C.TRAY_VX, y: t.body.velocity.y });
+        }
       }
     }
     this.tick++;
     let calm = !moving;
-    if (calm) {
+    {
       for (const t of this.tiles) {
-        if (Body.getSpeed(t.body) > 0.06 || Math.abs(Body.getAngularVelocity(t.body)) > 0.003) { calm = false; break; }
-        if (t.seated && Math.abs(wrap(t.body.angle)) > 0.012) { calm = false; break; }
+        // judged on net travel from an anchor point, so a ball that merely
+        // trembles against a sprung part still counts as at rest
+        const p = t.body.position, q = t.last || (t.last = { x: p.x, y: p.y, a: t.body.angle });
+        if (Math.hypot(p.x - q.x, p.y - q.y) > 0.8 || Math.abs(t.body.angle - q.a) > 0.4) {
+          q.x = p.x; q.y = p.y; q.a = t.body.angle; calm = false;
+        }
+        if (t.seated && Math.abs(wrap(t.body.angle)) > 0.012) calm = false;
       }
     }
     this.calm = calm ? this.calm + 1 : 0;
@@ -431,7 +593,9 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     return this.tick + '|' + this.tiles.map((t) =>
       [t.body.position.x, t.body.position.y, t.body.angle].join(',')).join(';') +
       '|' + this.slots.map((s) => s.lidTick).join(',') +
-      '|' + this.comps.map((c) => c.type === 'pin' ? +c.removed : c.p).join(',');
+      '|' + this.comps.map((c) => c.type === 'pin' ? +c.removed : c.p).join(',') +
+      '|' + this.seesaws.map((c) => c.body.angle).join(',') + '|' + this.wheels.map((w) => w.a).join(',') +
+      '|' + this.plates.map((q) => +q.pressed + '' + q.firedTick).join(',');
   };
 
   /**
@@ -449,7 +613,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     return sim;
   };
 
-  return { Sim, C, R, S, tray };
+  return { Sim, C, R, S, tray, ring };
 });
 
 </script>
@@ -472,7 +636,7 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
   else root.LetterLevels = factory(root.LetterSim);
 })(typeof self !== 'undefined' ? self : this, function (LS) {
   'use strict';
-  const { R, S } = LS;
+  const { R, S, ring } = LS;
   const levels = [];
 
   // ---------------------------------------------------------------------------
@@ -610,6 +774,161 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     solution: ['xA', 'fl', 'r1', 'yE', 'gr', 'r1', 'yP', 'xL', 'pl', 'r1', 'fr', 'xT', 'yN'],
   }));
 
+  // ===========================================================================
+  // Levels 6-10: machines in which the letters themselves operate the mechanism
+  // ===========================================================================
+
+  // A counterweighted trapdoor: a hinged arm whose tip is the floor of a tube.
+  // The counterweight carries one ball; a second ball overloads it, the arm
+  // swings down, both balls leave, and the weight swings it shut again.
+  function trapdoor(id, pivot, d, tipLen, cwLen) {
+    const mBall = 0.002 * Math.PI * 22 * 22, mBar = 0.001 * (tipLen + cwLen) * 10;
+    const need = 1.5 * mBall * d + mBar * (tipLen - cwLen) / 2, at = cwLen - 15;
+    return { id, pivot, arm: [-tipLen, cwLen], min: -58, max: 0, weight: { at, w: 30, h: 30, density: need / (at * 900) } };
+  }
+  const line = (x0, y0, x1, y1) => (x) => y0 + (x - x0) * (y1 - y0) / (x1 - x0);
+
+  // 6 - BOLT: counterweighted trapdoor -----------------------------------------
+  (function () {
+    const t = LS.tray(4), sL = t.shaftL, sR = t.shaftR, rail = line(40, 96, 300, 158);
+    const q = [['B', 270], ['T', 208], ['O', 146], ['L', 84]];           // front of the queue first
+    levels.push({
+      word: 'BOLT', title: 'Counterweight',
+      tip: 'The balls queue on the rail, so only the front one can leave. The counterweighted trapdoor holds one ball and gives way under two.',
+      walls: [
+        R(28, 40, 12, 68), S(40, 96, 300, 158),                         // magazine rail
+        R(300, 158, 12, 68), R(372, 90, 12, 136),                        // neck above the rotor
+        S(254, 366, 310, 348), R(194, 290, 12, 270), R(254, 366, 12, 62), // trapdoor tube
+        S(sL.x1, 640, 330, 590), R(330, 540, 12, 62),                    // collector to the left shaft
+        R(sL.x1, 640, 10, 102), R(sL.x0 - 12, 400, 12, 270),
+        R(388, 340, sR.x0 - 388, 402), R(sR.x1, 240, 12, 430),           // right shaft
+      ],
+      tiles: q.map(([ch, x]) => ({ ch, x, y: rail(x) - 23 })),
+      pins: q.map(([ch, x]) => ({ id: 'p' + ch, x: x + 26, y: rail(x + 26) - 28, len: 56, dir: 'v', knob: 'u' })),
+      rotors: [{ id: 'r1', pivot: [342, 290], len: 120, angles: [-20, 20], state: 0 }],
+      seesaws: [trapdoor('trap', [330, 440], 100, 122, 55)],
+      solution: ['pB', 'r1', 'pT', 'r1', 'pO', 'r1', 'pL'],
+      wrong: [['pB', 'pT', 'pO', 'pL'], ['r1', 'pB', 'pT', 'pO', 'pL'], ['pB', 'pT', 'r1', 'pO', 'pL']],
+    });
+  })();
+
+  // 7 - CLAMP: pressure plate, remote gate, lift ---------------------------------
+  (function () {
+    const t = LS.tray(5), sL = t.shaftL, rail = line(110, 300, 368, 262);
+    levels.push({
+      word: 'CLAMP', title: 'Dead weight',
+      tip: 'A ball resting on the pressure plate holds the far gate open, and only for as long as it stays there. The lift carries the next ball up.',
+      walls: [
+        R(sL.x0 - 12, 100, 12, 570),
+        S(110, 172, 240, 153), R(sL.x1, 172, 10, 70),                    // door ramp into the shaft
+        S(234, 152, 292, 146), S(290, 146, 368, 134),                    // plate floor, top ramp
+        R(368, 134, 12, 570), R(430, 90, 12, 250), R(430, 414, 12, 290), // lift shaft
+        S(430, 402, 530, 382), R(526, 330, 12, 60),                      // feeder shelf
+        S(110, 300, 368, 262), R(sL.x1, 300, 10, 442),                   // magazine rail
+      ],
+      tiles: [
+        { ch: 'C', x: 166, y: rail(166) - 23 }, { ch: 'L', x: 210, y: rail(210) - 23 }, { ch: 'M', x: 262, y: rail(262) - 23 },
+        { ch: 'A', x: 403, y: 378 }, { ch: 'P', x: 452, y: 372 },
+      ],
+      pins: [{ id: 'pM', x: 236, y: rail(236) - 28, len: 56, dir: 'v', knob: 'u' }],
+      gates: [
+        { id: 'G', x: 140, y: rail(140) - 30, w: 8, h: 60, slide: [0, -58], ctrl: false },
+        { id: 'door', x: 230, y: 122, w: 8, h: 56, slide: [0, -54] },
+        { id: 'lift', look: 'lift', x: 405, y: 406, w: 46, h: 8, a: -8 * Math.PI / 180, slide: [0, -276], ticks: 110,
+          parts: [{ dx: 0, dy: 152, w: 48, h: 292 }] },
+      ],
+      plates: [{ id: 'plate', seg: [238, 151, 290, 146], zone: [234, 104, 292, 140], targets: ['G'], mode: 'hold' }],
+      solution: ['lift', 'door', 'door', 'lift', 'lift', 'pM', 'door'],
+      wrong: [['lift', 'pM', 'door', 'door', 'lift', 'lift', 'door'], ['lift', 'door', 'lift', 'lift', 'pM'], ['pM', 'lift', 'door']],
+    });
+  })();
+
+  // 8 - PIVOT: storage wheel -----------------------------------------------------
+  (function () {
+    const t = LS.tray(5), sL = t.shaftL, cx = 270, cy = 330;
+    levels.push({
+      word: 'PIVOT', title: 'Carousel',
+      tip: 'The wheel turns a quarter either way. A ball in the top pocket rides round; whatever reaches the bottom drops out, and the next ball falls in on top.',
+      walls: [
+        ...ring(cx, cy, 64, [[242, 298], [62, 118]]),
+        R(cx - 36, 70, 12, 204), R(cx + 24, 70, 12, 204),                // feed tower
+        S(sL.x1, 560, 340, 500), R(340, 430, 12, 82),
+        R(sL.x1, 560, 10, 182), R(sL.x0 - 12, 420, 12, 250),
+      ],
+      tiles: [...'IPTVO'].map((ch, i) => ({ ch, x: cx, y: 293 - 44 * i })),
+      wheels: [{ id: 'w', x: cx, y: cy, r: 62 }],
+      solution: ['w>', 'w<', 'w<', 'w<', 'w>', 'w>', 'w<', 'w<', 'w<'],
+      wrong: [['w>', 'w>', 'w>', 'w>', 'w>', 'w>'], ['w<', 'w<', 'w<', 'w<', 'w<', 'w<'], ['w>', 'w<', 'w<', 'w<', 'w<', 'w<', 'w<']],
+    });
+  })();
+
+  // 9 - WINCH: linked gates (escapement) + letter-tripped releases ---------------
+  (function () {
+    const t = LS.tray(5), sL = t.shaftL, sR = t.shaftR, rail = line(210, 150, 380, 126);
+    levels.push({
+      word: 'WINCH', title: 'Tripwire',
+      tip: 'The two linked gates let one ball through per pair of taps. The first ball down each side trips a wire that frees the ball locked on the opposite side.',
+      walls: [
+        S(210, 150, 380, 126), R(380, 76, 10, 52),                       // magazine rail
+        R(198, 150, 12, 76), R(126, 84, 12, 142),                        // neck above the rotor
+        R(sL.x0 - 12, 60, 12, 610), R(sL.x1, 140, 10, 90),               // left perch + shaft
+        S(sL.x1, 372, 150, 356), R(sL.x1, 372, 10, 370),
+        S(222, 352, sR.x0, 420), R(sR.x0 - 10, 420, 10, 322),            // long ramp to the right shaft
+        R(sR.x0 - 10, 140, 10, 90), R(sR.x1, 60, 12, 610),
+      ],
+      tiles: [
+        { ch: 'W', x: 256, y: rail(256) - 23 }, { ch: 'C', x: 300, y: rail(300) - 23 }, { ch: 'N', x: 344, y: rail(344) - 23 },
+        { ch: 'I', x: sL.cx, y: 174 }, { ch: 'H', x: sR.cx, y: 174 },
+      ],
+      pins: [
+        { id: 'pI', x: sL.cx, y: 200, len: 72, knob: 'l', locked: true },
+        { id: 'pH', x: sR.cx, y: 200, len: 72, knob: 'r', locked: true },
+      ],
+      gates: [
+        { id: 'ga', x: 230, y: rail(230) - 28, w: 8, h: 56, slide: [0, -52], group: 'esc' },
+        { id: 'gb', x: 278, y: 79, w: 8, h: 56, slide: [0, -34], open: true, group: 'esc' },
+      ],
+      rotors: [{ id: 'r1', pivot: [168, 290], len: 120, angles: [-20, 20], state: 1 }],
+      plates: [
+        { id: 'tl', seg: [104, 371, 148, 357], zone: [50, 330, 150, 365], targets: ['pH'], mode: 'latch' },
+        { id: 'tr', seg: [310, 379, 390, 404], zone: [300, 340, 400, 398], targets: ['pI'], mode: 'latch' },
+      ],
+      solution: ['r1', 'ga', 'ga', 'r1', 'ga', 'ga', 'r1', 'ga'],
+      wrong: [['ga', 'ga', 'ga', 'ga', 'ga'], ['r1', 'ga', 'ga', 'ga', 'ga', 'ga'], ['ga', 'ga', 'r1', 'ga', 'ga', 'r1', 'ga']],
+    });
+  })();
+
+  // 10 - SPRING: wheel + trapdoor + lift + tripwire ------------------------------
+  (function () {
+    const t = LS.tray(6), sL = t.shaftL, sR = t.shaftR, cx = 250, cy = 300;
+    levels.push({
+      word: 'SPRING', title: 'Clockwork',
+      tip: 'The wheel has two ways out: down into the trapdoor tube, or out to the right. The first pair to fall through the trapdoor trips the wire that frees G.',
+      walls: [
+        ...ring(cx, cy, 64, [[242, 298], [62, 118], [350, 45]]),
+        R(cx - 36, 56, 12, 188), R(cx + 24, 56, 12, 188),                // feed tower
+        R(cx + 24, 378, 12, 112), R(cx - 36, 445, 12, 170),              // trapdoor tube
+        R(152, 400, 12, 215),                                            // lift shaft
+        S(sL.x1, 700, 345, 640), R(345, 600, 12, 52),                    // collector to the left shaft
+        R(sL.x1, 700, 10, 42), R(sL.x0 - 12, 400, 12, 270),
+        S(296, 388, sR.x0, 425), R(sR.x0 - 10, 425, 10, 317),            // right ramp + shaft
+        R(sR.x0 - 10, 140, 10, 90), R(sR.x1, 60, 12, 610),
+      ],
+      tiles: [
+        ...[...'SRNI'].map((ch, i) => ({ ch, x: cx, y: 263 - 44 * i })),
+        { ch: 'P', x: 189, y: 560 }, { ch: 'G', x: sR.cx, y: 174 },
+      ],
+      pins: [{ id: 'pG', x: sR.cx, y: 200, len: 72, knob: 'r', locked: true }],
+      gates: [{ id: 'lift', look: 'lift', x: 189, y: 590, w: 50, h: 8, a: 8 * Math.PI / 180, slide: [0, -152], ticks: 70,
+        parts: [{ dx: 0, dy: 14, w: 46, h: 20 }] }],
+      wheels: [{ id: 'w', x: cx, y: cy, r: 62 }],
+      seesaws: [trapdoor('trap', [350, 505], 100, 122, 55)],
+      plates: [{ id: 'tl', seg: [228, 572, 292, 572], zone: [222, 545, 300, 625], targets: ['pG'], mode: 'latch' }],
+      solution: ['w<', 'w<', 'lift', 'w>', 'w<', 'w<', 'w<'],
+      wrong: [['w>'], ['w<', 'w<', 'w>', 'lift'], ['lift', 'w<', 'w<', 'w<', 'w<', 'w>']],
+    });
+  })();
+
   return levels;
 });
 
@@ -635,6 +954,8 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     ivoryA: '#fbf5e6', ivoryB: '#e7dcc3', ivoryEdge: '#bdb193', glyph: '#2a2723',
     amber: '#f5a524', amberHi: '#ffd27a', amberLo: '#a86a08',
     green: '#7ed492', red: '#e8776b',
+    // parts the letters move (never the player): cool steel-teal
+    auto: '#62b6c6', autoHi: '#a9e3ee', autoLo: '#2f6f7d',
   };
 
   const G = {
@@ -761,6 +1082,14 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     const lx = dx * Math.cos(a) + dy * Math.sin(a), ly = -dx * Math.sin(a) + dy * Math.cos(a);
     const ex = Math.max(Math.abs(lx) - c.w / 2, 0), ey = Math.max(Math.abs(ly) - c.h / 2, 0);
     let d = Math.hypot(ex, ey);
+    if (c.type === 'wbtn') return Math.hypot(dx, dy) - 17;
+    if (c.type === 'gate' && c.shapes.length > 1) {
+      // a lift can be tapped anywhere on its deck or its column
+      for (const q of c.shapes) {
+        const qx = Math.max(Math.abs(p.x - c.x - q.dx) - q.w / 2, 0), qy = Math.max(Math.abs(p.y - c.y - q.dy) - q.h / 2, 0);
+        d = Math.min(d, Math.hypot(qx, qy));
+      }
+    }
     if (c.type === 'pin') { const k = knobPos(c); d = Math.min(d, Math.hypot(p.x - k.x, p.y - k.y) - 8); }
     if (c.type === 'rotor') d = Math.min(d, Math.hypot(p.x - c.px, p.y - c.py) - 8);
     return d;
@@ -974,7 +1303,140 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     ctx.beginPath(); ctx.arc(p.x, p.y, 12 + k * 22, 0, Math.PI * 2); ctx.stroke();
   }
 
+  function autoFill(y0, y1) {
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, COL.autoHi); g.addColorStop(0.45, COL.auto); g.addColorStop(1, COL.autoLo);
+    return g;
+  }
+
+  // Counterweighted arm: drawn from the live rigid body.
+  function drawSeesaw(c) {
+    const b = c.body, [a0, a1] = c.arm, wt = c.weight;
+    ctx.save();
+    ctx.translate(c.px, c.py); ctx.rotate(b.angle);
+    ctx.fillStyle = 'rgba(0,0,0,.3)';
+    rr(a0 + 2, -c.th / 2 + 4, a1 - a0, c.th, 4); ctx.fill();
+    ctx.fillStyle = autoFill(-c.th / 2, c.th / 2);
+    rr(a0, -c.th / 2, a1 - a0, c.th, 4); ctx.fill();
+    // counterweight block
+    const wy = (wt.dy || 0) - wt.h / 2;
+    ctx.fillStyle = '#2b3036'; rr(wt.at - wt.w / 2, wy, wt.w, wt.h, 5); ctx.fill();
+    ctx.strokeStyle = COL.auto; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = 'rgba(98,182,198,.55)'; ctx.lineWidth = 1.5;
+    for (let k = -1; k <= 1; k++) { ctx.beginPath(); ctx.moveTo(wt.at - 8, wy + wt.h / 2 + k * 6); ctx.lineTo(wt.at + 8, wy + wt.h / 2 + k * 6); ctx.stroke(); }
+    ctx.restore();
+    ctx.fillStyle = '#23262b'; ctx.beginPath(); ctx.arc(c.px, c.py, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.auto; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = COL.autoHi; ctx.beginPath(); ctx.arc(c.px, c.py, 2.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawWheel(c) {
+    ctx.save();
+    ctx.translate(c.x, c.y); ctx.rotate(c.body.angle);
+    ctx.shadowColor = 'rgba(245,165,36,.3)'; ctx.shadowBlur = 8;
+    for (let k = 0; k < 4; k++) {
+      ctx.save(); ctx.rotate(Math.PI / 4 + k * Math.PI / 2);
+      ctx.fillStyle = amberFill(-4, 4);
+      rr(0, -4, c.r, 8, 3); ctx.fill();
+      ctx.restore();
+    }
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#23262b'; ctx.beginPath(); ctx.arc(0, 0, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.amber; ctx.lineWidth = 3; ctx.stroke();
+    // index mark so a quarter turn can be read at a glance
+    ctx.fillStyle = COL.amberHi; ctx.beginPath(); ctx.arc(0, -5, 2.2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWheelButton(c, now) {
+    const g = glow(c, now);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.shadowColor = 'rgba(245,165,36,' + g + ')'; ctx.shadowBlur = 6 + g * 14;
+    ctx.fillStyle = '#23262b'; ctx.beginPath(); ctx.arc(0, 0, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = COL.amber; ctx.lineWidth = 3; ctx.stroke();
+    ctx.shadowBlur = 0;
+    // curved arrow showing the turn direction
+    ctx.scale(c.dir, 1);
+    ctx.strokeStyle = COL.amberHi; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(0, 1, 7, Math.PI * 1.05, Math.PI * 1.95); ctx.stroke();
+    ctx.fillStyle = COL.amberHi;
+    ctx.beginPath(); ctx.moveTo(9.5, 3.5); ctx.lineTo(3.2, -0.8); ctx.lineTo(10, -4.5); ctx.closePath(); ctx.fill();
+    ctx.restore();
+    drawHintRing(c, now);
+  }
+
+  // Pressure plate / tripwire and the wire to whatever it drives.
+  function drawPlate(sim, c, now) {
+    const on = c.mode === 'hold' ? c.pressed : c.fired;
+    const [x0, y0, x1, y1] = c.seg, mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const col = on ? COL.autoHi : COL.auto;
+    c.targets.forEach((id) => {
+      const t = sim.byId[id];
+      if (t.type === 'pin' && t.removed && sim.tick - t.removedTick > C.PIN_TICKS) return;
+      const tp = t.type === 'pin' ? knobPos(t) : t;
+      ctx.strokeStyle = on ? 'rgba(169,227,238,.75)' : 'rgba(98,182,198,.4)'; ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 5]); ctx.lineDashOffset = on && !reduceMotion ? -now / 40 : 0;
+      ctx.beginPath(); ctx.moveTo(mx, my + 6); ctx.lineTo(mx, my + 14); ctx.lineTo(tp.x, my + 14 > tp.y ? tp.y : my + 14); ctx.lineTo(tp.x, tp.y);
+      ctx.stroke(); ctx.setLineDash([]); ctx.lineDashOffset = 0;
+    });
+    ctx.save();
+    ctx.shadowColor = on ? 'rgba(169,227,238,.9)' : 'rgba(98,182,198,.35)'; ctx.shadowBlur = on ? 12 : 5;
+    ctx.strokeStyle = col; ctx.lineWidth = on ? 3 : 4.5; ctx.lineCap = 'round';
+    const lift = on ? 0 : -2.5;                    // sits proud until weighted
+    ctx.beginPath(); ctx.moveTo(x0, y0 + lift); ctx.lineTo(x1, y1 + lift); ctx.stroke();
+    ctx.restore();
+  }
+
+  // The rod joining mechanically linked gates.
+  function drawLinks(sim) {
+    const groups = {};
+    for (const c of sim.comps) if (c.type === 'gate' && c.group) (groups[c.group] = groups[c.group] || []).push(c);
+    Object.values(groups).forEach((gs) => {
+      const top = Math.min(...gs.map((c) => Math.min(c.y0, c.y0 + c.slide[1]) - c.h / 2)) - 12;
+      ctx.strokeStyle = 'rgba(245,165,36,.6)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      gs.forEach((c) => { ctx.moveTo(c.x, c.y - c.h / 2); ctx.lineTo(c.x, top); });
+      ctx.moveTo(Math.min(...gs.map((c) => c.x)), top); ctx.lineTo(Math.max(...gs.map((c) => c.x)), top);
+      ctx.stroke();
+      ctx.fillStyle = COL.amber;
+      gs.forEach((c) => { ctx.beginPath(); ctx.arc(c.x, top, 3, 0, Math.PI * 2); ctx.fill(); });
+    });
+  }
+
+  function drawLift(c, now) {
+    const g = glow(c, now);
+    const ex = c.x0 + c.slide[0], ey = c.y0 + c.slide[1];
+    ctx.strokeStyle = 'rgba(245,165,36,.28)'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
+    ctx.beginPath(); ctx.moveTo(c.x0, c.y0); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    c.shapes.slice(1).forEach((q) => {             // the column under the deck
+      ctx.fillStyle = '#2b2a26'; rr(q.dx - q.w / 2, q.dy - q.h / 2, q.w, q.h, 4); ctx.fill();
+      ctx.strokeStyle = 'rgba(245,165,36,.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.save(); ctx.clip();
+      ctx.strokeStyle = 'rgba(245,165,36,.16)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let y = q.dy - q.h / 2 - q.w; y < q.dy + q.h / 2; y += 12) { ctx.moveTo(q.dx - q.w / 2, y + q.w); ctx.lineTo(q.dx + q.w / 2, y); }
+      ctx.stroke(); ctx.restore();
+    });
+    // up/down chevron on the column
+    const q = c.shapes[1];
+    if (q) {
+      const cy = Math.min(q.dy, q.dy - q.h / 2 + 26), up = !c.open;
+      ctx.strokeStyle = COL.amberHi; ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      if (q.h > 30) { ctx.beginPath(); ctx.moveTo(q.dx - 7, cy + (up ? 4 : -4)); ctx.lineTo(q.dx, cy + (up ? -4 : 4)); ctx.lineTo(q.dx + 7, cy + (up ? 4 : -4)); ctx.stroke(); }
+    }
+    ctx.rotate(c.a);
+    ctx.shadowColor = 'rgba(245,165,36,' + g + ')'; ctx.shadowBlur = 6 + g * 14;
+    ctx.fillStyle = amberFill(-c.h / 2, c.h / 2);
+    rr(-c.w / 2, -c.h / 2, c.w, c.h, 3); ctx.fill();
+    ctx.restore();
+    drawHintRing(c, now);
+  }
+
   function drawPin(sim, c, now) {
+    if (c.locked) return drawLockedPin(sim, c);
     let slide = 0, alpha = 1;
     if (c.removed) {
       const k = (sim.tick - c.removedTick) / C.PIN_TICKS;
@@ -999,7 +1461,36 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     if (!c.removed) drawHintRing(c, now);
   }
 
+  // A pin only a letter can pull (through a tripwire).
+  function drawLockedPin(sim, c) {
+    let slide = 0, alpha = 1;
+    if (c.removed) {
+      const k = (sim.tick - c.removedTick) / C.PIN_TICKS;
+      if (k >= 1) return;
+      slide = k * (c.horiz ? c.w : c.h) * 0.9; alpha = 1 - k;
+    }
+    const dir = { l: [-1, 0], r: [1, 0], u: [0, -1], d: [0, 1] }[c.knob];
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(dir[0] * slide, dir[1] * slide);
+    ctx.fillStyle = autoFill(c.y - c.h / 2, c.y + c.h / 2);
+    rr(c.x - c.w / 2, c.y - c.h / 2, c.w, c.h, 3.5); ctx.fill();
+    const k = knobPos(c);
+    ctx.fillStyle = '#23262b'; rr(k.x - 7, k.y - 7, 14, 14, 3); ctx.fill();
+    ctx.strokeStyle = COL.auto; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.restore();
+  }
+
   function drawGate(c, now) {
+    if (c.look === 'lift') return drawLift(c, now);
+    if (!c.ctrl) {
+      // driven by a pressure plate, not by the player
+      const ex = c.x0 + c.slide[0], ey = c.y0 + c.slide[1];
+      ctx.strokeStyle = 'rgba(98,182,198,.3)'; ctx.lineWidth = 2; ctx.setLineDash([2, 5]);
+      ctx.beginPath(); ctx.moveTo(c.x0, c.y0); ctx.lineTo(ex, ey); ctx.stroke(); ctx.setLineDash([]);
+      withBox(c, () => { ctx.fillStyle = autoFill(-c.h / 2, c.h / 2); boxPath(c, 0, 3); ctx.fill(); });
+      return;
+    }
     const g = glow(c, now);
     // guide track showing the gate's travel
     const ex = c.x0 + c.slide[0], ey = c.y0 + c.slide[1];
@@ -1102,12 +1593,17 @@ canvas { display: block; touch-action: none; border-radius: 10px; }
     drawWalls(sim);
     drawTray(sim, now);
     drawTrayMarks(sim);
+    for (const c of sim.plates) drawPlate(sim, c, now);
+    drawLinks(sim);
     for (const c of sim.comps) if (c.type === 'gate') drawGate(c, now);
+    for (const c of sim.seesaws) drawSeesaw(c);
     for (const t of sim.tiles) drawTile(t, now);
     drawLids(sim);
+    for (const c of sim.wheels) drawWheel(c);
     for (const c of sim.comps) {
       if (c.type === 'pin') drawPin(sim, c, now);
       else if (c.type === 'rotor') drawRotor(c, now);
+      else if (c.type === 'wbtn') drawWheelButton(c, now);
     }
     drawParticles(now, dt);
   }
